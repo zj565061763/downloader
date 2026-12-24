@@ -41,6 +41,14 @@
 - **纯 Kotlin API 风格**：对外保持纯 Kotlin 惯用写法（`DownloaderInitScope` 配置块、`data class` 默认参数、`Duration`、`Flow`、`Result`、`fun interface`），不引入 `Builder`、传统回调注册接口或 `@Jvm*` 注解。
 - **异常命名规范**：所有下载异常子类统一以 `DownloadExceptionXXXX` 前缀命名。
 
+## 设计取舍与审查免报项
+
+以下设计均属结合真实场景的刻意取舍，代码审查时不再作为问题报告：
+
+- **断点续传不绑定重定向最终 URL**：断点校验仅依赖入口 URL 对应的强 `ETag`，不记录或比对重定向后的最终响应 URL，避免破坏 CDN 动态节点调度与临时预签名刷新场景下的正常续传，同时保持公开 `HttpTransport` 接口纯粹。
+- **`fd.sync()` 尽力刷盘**：真实写入错误已由 `write`/`flush`/`close` 同步捕获并终止提交，而部分 Android 外部存储 FUSE 或定制挂载层不支持 `fsync` 会抛出 `SyncFailedException`，因此 `output.fd.sync()` 统一用 `runCatching` 包裹做尽力刷盘，不作为提交硬条件。
+- **`takeFile` 拷贝回退尽力删源文件**：`copyAndReplaceAtomically` 在目标文件原子替换成功后即返回目标 `File`，后续 `source.delete()` 仅做尽力清理，不因源目录不可写导致删除失败而返回 `null` 误导调用方，也不为此扩大 `File?` 返回类型。
+
 ## 测试覆盖对照
 
 | 测试类 | 覆盖范围 |
