@@ -57,6 +57,8 @@
 - **`DownloadEventHub` 保持无界 `MutableSharedFlow` 保序广播**：使用单一 `MutableSharedFlow(extraBufferCapacity = Int.MAX_VALUE)` 严格保证 `Initialized -> Progress -> 终态` 保序且不丢终态事件（默认 `1%` 进度节流单任务最多约 100 条事件），不为显式开启 `Always` 且下游暂停消费的反模式引入可能丢终态的 `DROP_OLDEST` 或复杂多订阅者优先级队列。
 - **调试日志默认关闭且开启后输出完整 URL**：`isDebug` 默认为 `false`（生产默认零日志），开发者显式调用 `setDebug(true)` 旨在排查具体请求与鉴权参数问题，不对调试日志中的 URL 做摘要替换或参数裁剪以免丧失可调试性。
 - **`ProgressThrottler` 采用轻量 `Float` 近似节流**：进度事件仅用于 UI 刷新限流（下载完成始终以 `DownloadInfo.Success` 或 `await` 返回为准），保持现有 `Float` 百分比计算，不为消除微小二进制浮点舍入误差引入额外高精度运算。
+- **`.etag.temp` 伴随文件尽力持久化**：`.etag.temp` 与主临时文件位于同一私有子目录，全量写入时对伴随文件的更新或清理做尽力持久化，不为人为单独篡改伴随文件权限或目录类型的构造场景中断主文件下载。
+- **`parseHttpUrl` 仅做轻量协议与非空主机预检**：入口与重定向 URL 校验依托 `java.net.URL` 仅检查 `http`/`https` 协议及非空 `host`，深层主机名与端口合法性交由底层传输建连处理，不引入严格 `URI` 或复杂主机名解析以免误伤未编码中文路径、特殊查询参数或含下划线的内网主机地址。
 
 ## 测试覆盖对照
 
