@@ -1,9 +1,12 @@
 package com.sd.lib.downloader
 
+import com.sd.lib.downloader.exception.DownloadExceptionIllegalFileName
 import com.sd.lib.downloader.internal.extractUrlExtension
+import com.sd.lib.downloader.internal.resolveTargetFileName
 import com.sd.lib.downloader.internal.urlToTargetFileName
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -46,5 +49,40 @@ class UrlFileNamerTest {
     assertEquals("", extractUrlExtension("https://example.com/files/v1.2更新包"))
     assertEquals("", extractUrlExtension("https://example.com/doc/1.用户手册?from=app"))
     assertEquals("", extractUrlExtension("https://example.com/api/v1.2/?id=100"))
+  }
+
+  @Test
+  fun `resolveTargetFileName honors valid custom fileName and rejects illegal names`() {
+    val url = "https://example.com/video/stream?id=1"
+    assertEquals(urlToTargetFileName(url), resolveTargetFileName(url = url, customFileName = null))
+    assertEquals("E002_1.mp4", resolveTargetFileName(url = url, customFileName = "E002_1.mp4"))
+    assertEquals("成绩单_2026", resolveTargetFileName(url = url, customFileName = "成绩单_2026"))
+
+    val illegalNames = listOf(
+      "",
+      "   ",
+      ".",
+      "..",
+      "../a.mp4",
+      "dir/a.mp4",
+      "dir\\a.mp4",
+      "a\u0000b.mp4",
+      "a\nb.mp4",
+      "a\rb.mp4",
+      "a\tb.mp4",
+      "video:01.mp4",
+      "video?token=1.mp4",
+      "video*.mp4",
+      "video\"1\".mp4",
+      "video<1>.mp4",
+      "video|1.mp4",
+      "a.temp",
+      "a.TEMP",
+    )
+    for (badName in illegalNames) {
+      assertThrows(DownloadExceptionIllegalFileName::class.java) {
+        resolveTargetFileName(url = url, customFileName = badName)
+      }
+    }
   }
 }

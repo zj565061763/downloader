@@ -200,7 +200,11 @@ internal class TaskCoordinator(
     }
 
     val outcome = try {
-      val file = runner.execute(request, claimCommit) { progress ->
+      val file = runner.execute(
+        request = request,
+        key = slot.key,
+        tryClaimCommit = claimCommit,
+      ) { progress ->
         slot.emitProgressIfActive(progress, eventHub)
       }
       Result.success(file)

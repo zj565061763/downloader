@@ -19,35 +19,48 @@ internal class DownloadStore(
     val etagFile: File,
   )
 
-  /** 确保目录存在并返回 [url] 对应的目标文件、临时文件与断点校验文件 */
-  fun prepareWorkspace(url: String): Workspace? {
+  /** 确保目录存在并返回摘要键 [key] 与目标文件名 [targetFileName] 对应的工作区文件集合 */
+  fun prepareWorkspace(
+    key: String,
+    targetFileName: String,
+  ): Workspace? {
     synchronized(_lock) {
       val dir = ensureDirectoryLocked() ?: return null
-      val key = urlToKey(url)
       return Workspace(
-        targetFile = dir.resolve(urlToTargetFileName(url)),
+        targetFile = dir.resolve(targetFileName),
         tempFile = dir.resolve(keyToTempFileName(key)),
         etagFile = dir.resolve(keyToEtagFileName(key)),
       )
     }
   }
 
-  /** 查询 [url] 已下载完成的目标文件，不存在时返回 null */
+  /** 查询 [url] 按默认规则命名且已下载完成的目标文件，不存在时返回 null */
   fun existingTargetFile(url: String): File? {
     if (url.isBlank()) return null
-    synchronized(_lock) {
-      val dir = resolveExistingDirectoryLocked() ?: return null
-      val file = dir.resolve(urlToTargetFileName(url))
-      return file.takeIf { it.isFile }
-    }
+    return existingNamedFile(urlToTargetFileName(url))
   }
 
   /** 根据文件名查询当前目录下已存在的非临时文件，不存在或名称非法时返回 null */
   fun existingNamedFile(name: String): File? {
-    if (!isValidSingleFileName(name) || isTempFileName(name)) return null
+    if (!isValidDownloadFileName(name)) return null
     synchronized(_lock) {
       val dir = resolveExistingDirectoryLocked() ?: return null
       return dir.resolve(name).takeIf { it.isFile }
+    }
+  }
+
+  /** 返回当前目录下所有已完成的非临时文件列表，目录不存在时返回空列表 */
+  fun listDownloadFiles(): List<File> {
+    synchronized(_lock) {
+      val dir = resolveExistingDirectoryLocked() ?: return emptyList()
+      val files = dir.listFiles() ?: return emptyList()
+      val result = ArrayList<File>(files.size)
+      for (file in files) {
+        if (file.isFile && !isTempFileName(file.name)) {
+          result.add(file)
+        }
+      }
+      return result
     }
   }
 
@@ -86,7 +99,7 @@ internal class DownloadStore(
   /** 将外部或已下载的 [source] 移动到当前目录并重命名为 [targetName]（为空时保留原名） */
   fun takeFile(source: File, targetName: String): File? {
     val finalName = targetName.ifEmpty { source.name }
-    if (!isValidSingleFileName(finalName) || isTempFileName(finalName)) return null
+    if (!isValidDownloadFileName(finalName)) return null
 
     synchronized(_lock) {
       if (!source.isFile || isTempFileName(source.name)) return null
@@ -143,23 +156,28 @@ internal class DownloadStore(
     }
   }
 
-  /** 删除当前目录下所有非临时文件（可选排除 [exceptUrl] 对应的文件），返回删除个数 */
-  fun deleteDownloadFiles(exceptUrl: String? = null): Int {
-    val exceptName = exceptUrl?.takeIf { it.isNotBlank() }?.let(::urlToTargetFileName)
+  /** 删除当前目录下满足 [predicate] 的已完成非临时文件，返回删除个数 */
+  fun deleteDownloadFiles(predicate: (File) -> Boolean = { true }): Int {
     synchronized(_lock) {
       val dir = resolveExistingDirectoryLocked() ?: return 0
       val files = dir.listFiles() ?: return 0
       var count = 0
       for (file in files) {
-        if (isTempFileName(file.name) || file.name == exceptName) {
+        if (!file.isFile || isTempFileName(file.name)) {
           continue
         }
-        if (file.deleteRecursively()) {
+        if (predicate(file) && file.delete()) {
           count++
         }
       }
       return count
     }
+  }
+
+  /** 删除除 [url] 默认命名文件外的所有已完成非临时文件，返回删除个数 */
+  fun deleteDownloadFilesExcept(url: String): Int {
+    val exceptName = url.takeIf { it.isNotBlank() }?.let(::urlToTargetFileName)
+    return deleteDownloadFiles { file -> file.name != exceptName }
   }
 
   /** 在当前目录锁保护下执行自定义批量操作 */

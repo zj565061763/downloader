@@ -4,6 +4,7 @@ import android.content.ContextWrapper
 import com.sd.lib.downloader.exception.DownloadException
 import com.sd.lib.downloader.exception.DownloadExceptionCancellation
 import com.sd.lib.downloader.exception.DownloadExceptionHttp
+import com.sd.lib.downloader.exception.DownloadExceptionIllegalFileName
 import com.sd.lib.downloader.exception.DownloadExceptionIllegalUrl
 import com.sd.lib.downloader.exception.DownloadExceptionTempFileNotFound
 import com.sd.lib.downloader.internal.DownloaderRuntime
@@ -589,6 +590,150 @@ class DownloaderArchitectureTest {
 
     val bare = DownloadException()
     assertEquals("DownloadException", bare.getDesc(context))
+  }
+
+  @Test
+  fun `custom fileName commits directly to named file, reuses cache across urls, and supports dir listing and predicate cleanup`() {
+    runBlocking {
+      val transportCalls = AtomicInteger(0)
+      val root = tempFolder.newFolder("root")
+
+      DownloaderRuntime.create {
+        setDirectory { root }
+        setTransport { request, block ->
+          val call = transportCalls.incrementAndGet()
+          block(FakeHttpResponse(200, "video-$call:${request.url}".toByteArray()))
+        }
+      }.use { runtime ->
+        val downloader = runtime.dirname("mp4")
+        val events = CopyOnWriteArrayList<DownloadInfo>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+          downloader.downloadInfoFlow().collect { info -> events.add(info) }
+        }
+
+        val urlHost1Seg2 = "http://192.168.100.196:1949/file/20261224/E002_100_2.mp4"
+        val urlHost1Seg1 = "http://192.168.100.196:1949/file/20261224/E002_100_1.mp4"
+        val urlHost2Seg1 = "http://192.168.100.200:1949/file/20261224/E002_100_1.mp4"
+
+        val seg2File = downloader.await(
+          DownloadRequest(
+            url = urlHost1Seg2,
+            fileName = "E002_100_2.mp4",
+          )
+        ).getOrThrow()
+        val seg1File = downloader.await(
+          DownloadRequest(
+            url = urlHost1Seg1,
+            fileName = "E002_100_1.mp4",
+          )
+        ).getOrThrow()
+
+        assertEquals("E002_100_2.mp4", seg2File.name)
+        assertEquals("E002_100_1.mp4", seg1File.name)
+        assertEquals(2, transportCalls.get())
+
+        // 切换小站 IP 后 URL 变化，但相同 fileName 在 overwrite = false 下直接复用已缓存的目标文件
+        val reusedFromNewHost = downloader.await(
+          DownloadRequest(
+            url = urlHost2Seg1,
+            fileName = "E002_100_1.mp4",
+          )
+        ).getOrThrow()
+        assertEquals(seg1File, reusedFromNewHost)
+        assertEquals("video-2:$urlHost1Seg1", reusedFromNewHost.readText())
+        assertEquals(2, transportCalls.get())
+
+        // 开启 overwrite = true 时重新下载并原子替换同名目标文件
+        val overwritten = downloader.await(
+          DownloadRequest(
+            url = urlHost2Seg1,
+            fileName = "E002_100_1.mp4",
+            overwrite = true,
+          )
+        ).getOrThrow()
+        assertEquals(seg1File, overwritten)
+        assertEquals("video-3:$urlHost2Seg1", overwritten.readText())
+        assertEquals(3, transportCalls.get())
+
+        collector.cancelAndJoin()
+        val successFiles = events.filterIsInstance<DownloadInfo.Success>().map { it.file.name }
+        assertTrue(successFiles.all { it == "E002_100_1.mp4" || it == "E002_100_2.mp4" })
+
+        // 验证目录枚举无 MD5 孤儿文件或临时文件残留，支持前缀排序查找与谓词删除
+        val firstSegment = downloader.downloadDir {
+          val allNames = getDownloadFiles().map { it.name }.sorted()
+          assertEquals(listOf("E002_100_1.mp4", "E002_100_2.mp4"), allNames)
+          getDownloadFiles()
+            .filter { it.name.startsWith("E002_100_") && it.name.endsWith(".mp4") }
+            .minByOrNull { it.name }
+        }
+        assertEquals(seg1File, firstSegment)
+
+        val deletedCount = downloader.downloadDir {
+          deleteDownloadFiles { file -> file.name != "E002_100_1.mp4" }
+        }
+        assertEquals(1, deletedCount)
+        assertEquals(listOf("E002_100_1.mp4"), downloader.downloadDir { getDownloadFiles().map { it.name } })
+      }
+    }
+  }
+
+  @Test
+  fun `illegal custom fileName fails with DownloadExceptionIllegalFileName without touching directory or transport`() {
+    runBlocking {
+      val transportCalled = AtomicInteger(0)
+      val dirCalled = AtomicInteger(0)
+      val root = tempFolder.newFolder("root")
+
+      DownloaderRuntime.create {
+        setDirectory {
+          dirCalled.incrementAndGet()
+          root
+        }
+        setTransport { _, block ->
+          transportCalled.incrementAndGet()
+          block(FakeHttpResponse(200, "unexpected".toByteArray()))
+        }
+      }.use { runtime ->
+        val downloader = runtime.dirname("illegal-filename")
+        val url = "https://example.com/video.mp4"
+        val illegalFileNames = listOf(
+          "",
+          "   ",
+          ".",
+          "..",
+          "../video.mp4",
+          "sub/video.mp4",
+          "sub\\video.mp4",
+          "video?token=1.mp4",
+          "video:1.mp4",
+          "video\n.mp4",
+          "video.temp",
+          "video.TEMP",
+        )
+
+        for (badName in illegalFileNames) {
+          val eventsDeferred = async(start = CoroutineStart.UNDISPATCHED) {
+            downloader.downloadInfoFlowOf(url).take(2).toList()
+          }
+          val failure = downloader.await(
+            DownloadRequest(
+              url = url,
+              fileName = badName,
+            )
+          ).exceptionOrNull()
+          val events = eventsDeferred.await()
+
+          assertTrue("Expected DownloadExceptionIllegalFileName for '$badName', got $failure", failure is DownloadExceptionIllegalFileName)
+          assertEquals(2, events.size)
+          assertTrue(events[0] is DownloadInfo.Initialized)
+          assertTrue(events[1] is DownloadInfo.Error)
+        }
+
+        assertEquals(0, transportCalled.get())
+        assertEquals(0, dirCalled.get())
+      }
+    }
   }
 }
 

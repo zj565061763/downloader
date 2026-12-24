@@ -3,6 +3,7 @@ package com.sd.lib.downloader
 import com.sd.lib.downloader.internal.DownloadStore
 import com.sd.lib.downloader.internal.copyAndReplaceAtomically
 import com.sd.lib.downloader.internal.urlToKey
+import com.sd.lib.downloader.internal.urlToTargetFileName
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -20,7 +21,7 @@ class DownloadStoreTest {
   fun `commitWorkspace renames temp to target and deletes etag sidecar`() {
     val store = DownloadStore(tempFolder.newFolder("apk"))
     val url = "https://example.com/app.apk"
-    val workspace = checkNotNull(store.prepareWorkspace(url))
+    val workspace = checkNotNull(store.prepareUrlWorkspace(url))
 
     workspace.tempFile.writeText("binary-content")
     workspace.etagFile.writeText("\"etag-v1\"")
@@ -37,11 +38,11 @@ class DownloadStoreTest {
     val activeUrl = "https://example.com/active.bin"
     val staleUrl = "https://example.com/stale.bin"
 
-    val activeWs = checkNotNull(store.prepareWorkspace(activeUrl))
+    val activeWs = checkNotNull(store.prepareUrlWorkspace(activeUrl))
     activeWs.tempFile.writeText("active")
     activeWs.etagFile.writeText("\"e1\"")
 
-    val staleWs = checkNotNull(store.prepareWorkspace(staleUrl))
+    val staleWs = checkNotNull(store.prepareUrlWorkspace(staleUrl))
     staleWs.tempFile.writeText("stale")
     staleWs.etagFile.writeText("\"e2\"")
 
@@ -67,6 +68,7 @@ class DownloadStoreTest {
     val anotherSource = externalDir.resolve("other.bin").apply { writeText("data") }
     assertNull(store.takeFile(anotherSource, "bad.temp"))
     assertNull(store.takeFile(anotherSource, "../escape.exe"))
+    assertNull(store.takeFile(anotherSource, "bad?query.exe"))
     assertTrue(anotherSource.exists())
   }
 
@@ -96,4 +98,69 @@ class DownloadStoreTest {
     assertFalse(newSource.exists())
     assertEquals(listOf("bundle.apk"), targetDir.list()?.toList())
   }
+
+  @Test
+  fun `listDownloadFiles excludes temp files and deleteDownloadFiles supports predicate and exceptUrl`() {
+    val nonExistentStore = DownloadStore(tempFolder.root.resolve("not-created-yet"))
+    assertTrue(nonExistentStore.listDownloadFiles().isEmpty())
+
+    val dir = tempFolder.newFolder("videos")
+    val store = DownloadStore(dir)
+    val defaultUrl = "https://example.com/default.mp4"
+    val defaultWs = checkNotNull(store.prepareUrlWorkspace(defaultUrl))
+    defaultWs.tempFile.writeText("default-video")
+    assertTrue(store.commitWorkspace(defaultWs))
+
+    val customSeg1 = checkNotNull(
+      store.prepareUrlWorkspace(
+        url = "https://example.com/1",
+        targetFileName = "V1_1.mp4",
+      )
+    )
+    customSeg1.tempFile.writeText("seg-1")
+    assertTrue(store.commitWorkspace(customSeg1))
+
+    val customSeg2 = checkNotNull(
+      store.prepareUrlWorkspace(
+        url = "https://example.com/2",
+        targetFileName = "V1_2.mp4",
+      )
+    )
+    customSeg2.tempFile.writeText("seg-2")
+    assertTrue(store.commitWorkspace(customSeg2))
+
+    // 写入未完成的临时文件、伴随文件与子目录，验证均不出现在已完成文件列表且不被误删
+    val activeWs = checkNotNull(store.prepareUrlWorkspace("https://example.com/active.mp4"))
+    activeWs.tempFile.writeText("downloading")
+    activeWs.etagFile.writeText("\"etag\"")
+    val nestedDir = dir.resolve("nested").apply { mkdirs() }
+
+    val listedNames = store.listDownloadFiles().map { it.name }.sorted()
+    assertEquals(listOf(defaultWs.targetFile.name, "V1_1.mp4", "V1_2.mp4").sorted(), listedNames)
+
+    val deletedByPredicate = store.deleteDownloadFiles { file -> file.name == "V1_2.mp4" }
+    assertEquals(1, deletedByPredicate)
+    assertNull(store.existingNamedFile("V1_2.mp4"))
+    assertNotNull(store.existingNamedFile("V1_1.mp4"))
+    assertTrue(activeWs.tempFile.exists())
+    assertTrue(nestedDir.isDirectory)
+
+    val deletedExceptDefault = store.deleteDownloadFilesExcept(defaultUrl)
+    assertEquals(1, deletedExceptDefault)
+    assertNull(store.existingNamedFile("V1_1.mp4"))
+    assertNotNull(store.existingTargetFile(defaultUrl))
+    assertTrue(activeWs.tempFile.exists())
+    assertTrue(activeWs.etagFile.exists())
+    assertTrue(nestedDir.isDirectory)
+  }
+}
+
+private fun DownloadStore.prepareUrlWorkspace(
+  url: String,
+  targetFileName: String = urlToTargetFileName(url),
+): DownloadStore.Workspace? {
+  return prepareWorkspace(
+    key = urlToKey(url),
+    targetFileName = targetFileName,
+  )
 }

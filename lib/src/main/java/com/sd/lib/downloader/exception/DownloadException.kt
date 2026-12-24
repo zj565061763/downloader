@@ -67,6 +67,16 @@ class DownloadExceptionIllegalUrl private constructor(
   }
 }
 
+/** 自定义保存文件名非法（如空白、含路径分隔符或使用保留临时扩展名） */
+class DownloadExceptionIllegalFileName(
+  message: String? = null,
+  cause: Throwable? = null,
+) : DownloadException(message, cause) {
+  override fun formatMessage(context: Context): String {
+    return context.getString(R.string.lib_downloader_exception_illegal_file_name)
+  }
+}
+
 /** 创建或访问下载目录失败 */
 class DownloadExceptionDirectory internal constructor() : DownloadException() {
   override fun formatMessage(context: Context): String {

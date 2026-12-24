@@ -23,28 +23,38 @@ internal class DownloadTaskRunner(
   /**
    * 执行单次下载并返回落盘后的目标文件
    * @param request 下载请求参数
+   * @param key 下载地址对应的唯一摘要键
    * @param tryClaimCommit 提交落盘前的原子抢占钩子，返回 false 表示任务已被取消
    * @param onProgress 节流后的进度回调
    */
   suspend fun execute(
     request: DownloadRequest,
+    key: String,
     tryClaimCommit: () -> Boolean,
     onProgress: (DownloadInfo.Progress) -> Unit,
   ): File {
     parseHttpUrl(request.url)
+    val targetFileName = resolveTargetFileName(
+      url = request.url,
+      key = key,
+      customFileName = request.fileName,
+    )
 
     // 1. 未开启覆盖时优先检查本地已完成文件，命中后无需占用并发下载槽位
-    tryReuseExistingFile(request, tryClaimCommit)?.also { cached ->
+    tryReuseExistingFile(request.overwrite, targetFileName, tryClaimCommit)?.also { cached ->
       return cached
     }
 
     // 2. 获取并发槽并准备工作区文件
     return semaphore.withPermit {
-      tryReuseExistingFile(request, tryClaimCommit)?.also { cached ->
+      tryReuseExistingFile(request.overwrite, targetFileName, tryClaimCommit)?.also { cached ->
         return@withPermit cached
       }
 
-      val workspace = store.prepareWorkspace(request.url) ?: throw DownloadExceptionDirectory()
+      val workspace = store.prepareWorkspace(
+        key = key,
+        targetFileName = targetFileName,
+      ) ?: throw DownloadExceptionDirectory()
       if (!request.preferBreakpoint) {
         store.cleanupWorkspaceTemp(workspace)
       }
@@ -96,11 +106,12 @@ internal class DownloadTaskRunner(
   }
 
   private fun tryReuseExistingFile(
-    request: DownloadRequest,
+    overwrite: Boolean,
+    targetFileName: String,
     tryClaimCommit: () -> Boolean,
   ): File? {
-    if (request.overwrite) return null
-    val cachedFile = store.existingTargetFile(request.url) ?: return null
+    if (overwrite) return null
+    val cachedFile = store.existingNamedFile(targetFileName) ?: return null
     if (!tryClaimCommit()) {
       throw CancellationException("Task cancelled before cache hit commit")
     }

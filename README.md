@@ -52,6 +52,7 @@ lifecycleScope.launch {
 lifecycleScope.launch {
   val request = DownloadRequest(
     url = downloadUrl,
+    fileName = null,
     preferBreakpoint = true,
     overwrite = false,
     connectTimeout = 10.seconds,
@@ -107,7 +108,7 @@ interface Downloader {
   /** 获取指定 [url] 进行中的下载状态，无任务时返回 null */
   fun getDownloadInfo(url: String): ActiveDownloadInfo?
 
-  /** 获取指定 [url] 已下载完成的文件，不存在时返回 null */
+  /** 获取指定 [url] 按默认命名规则已下载完成的文件，不存在时返回 null；若下载时指定了自定义 [DownloadRequest.fileName]，请通过 [downloadDir] 的 [DownloadDirScope.getFileByName] 查询 */
   fun getDownloadFile(url: String): File?
 
   /** 访问当前子目录的文件管理作用域 */
@@ -124,6 +125,27 @@ interface Downloader {
     fun dirname(name: String = "default"): Downloader
   }
 }
+```
+
+```kotlin
+data class DownloadRequest(
+  /** 下载地址 */
+  val url: String,
+  /** 自定义目标文件名（不含路径，且不能使用保留扩展名 `temp`），为 null 时默认按 [url] 的 MD5 加扩展名命名 */
+  val fileName: String? = null,
+  /** 自定义 HTTP 请求头 */
+  val headers: Map<String, String> = emptyMap(),
+  /** 是否开启断点续传，开启后取消或失败时保留临时文件供下次续传 */
+  val preferBreakpoint: Boolean = false,
+  /** 目标文件已存在时是否重新下载并覆盖，为 false 时直接返回已有文件 */
+  val overwrite: Boolean = false,
+  /** 连接超时时间，为 null 时使用客户端默认配置 */
+  val connectTimeout: Duration? = null,
+  /** 读取超时时间，为 null 时使用客户端默认配置 */
+  val readTimeout: Duration? = null,
+  /** 进度通知策略，为 null 时使用客户端默认配置 */
+  val progressStrategy: DownloadProgressStrategy? = null,
+)
 ```
 
 ```kotlin
@@ -187,17 +209,20 @@ sealed interface ActiveDownloadInfo : DownloadInfo
 
 ```kotlin
 interface DownloadDirScope {
-  /** 删除子目录下所有未在使用中的临时文件，返回删除的个数 */
-  fun deleteTempFiles(): Int
-
-  /** 删除子目录下所有已完成的下载文件（不含临时文件），返回删除的个数 */
-  fun deleteDownloadFiles(): Int
-
-  /** 删除除 [url] 对应文件外的所有已完成下载文件，返回删除的个数 */
-  fun deleteDownloadFilesExcept(url: String): Int
+  /** 获取子目录下所有已完成的下载文件列表（不含临时文件），目录不存在时返回空列表 */
+  fun getDownloadFiles(): List<File>
 
   /** 根据文件名 [name] 获取已存在的下载文件，不存在时返回 null */
   fun getFileByName(name: String): File?
+
+  /** 删除子目录下所有未在使用中的临时文件，返回删除的个数 */
+  fun deleteTempFiles(): Int
+
+  /** 删除子目录下满足 [predicate] 的已完成下载文件（不含临时文件），返回删除的个数 */
+  fun deleteDownloadFiles(predicate: (File) -> Boolean = { true }): Int
+
+  /** 删除除 [url] 默认命名文件外的所有已完成下载文件，返回删除的个数 */
+  fun deleteDownloadFilesExcept(url: String): Int
 
   /**
    * 将 [file] 移动到当前下载子目录并命名为 [name]（为空时沿用原文件名），目标已存在时覆盖。

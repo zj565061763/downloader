@@ -6,6 +6,8 @@ import kotlin.time.Duration
 data class DownloadRequest(
   /** 下载地址 */
   val url: String,
+  /** 自定义目标文件名（不含路径，且不能使用保留扩展名 `temp`），为 null 时默认按 [url] 的 MD5 加扩展名命名 */
+  val fileName: String? = null,
   /** 自定义 HTTP 请求头 */
   val headers: Map<String, String> = emptyMap(),
   /** 是否开启断点续传，开启后取消或失败时保留临时文件供下次续传 */
