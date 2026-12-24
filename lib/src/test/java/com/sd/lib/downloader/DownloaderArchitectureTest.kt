@@ -1,6 +1,9 @@
 package com.sd.lib.downloader
 
+import android.content.ContextWrapper
+import com.sd.lib.downloader.exception.DownloadException
 import com.sd.lib.downloader.exception.DownloadExceptionCancellation
+import com.sd.lib.downloader.exception.DownloadExceptionHttp
 import com.sd.lib.downloader.exception.DownloadExceptionIllegalUrl
 import com.sd.lib.downloader.exception.DownloadExceptionTempFileNotFound
 import com.sd.lib.downloader.internal.DownloaderRuntime
@@ -23,6 +26,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
+import java.io.EOFException
+import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -547,6 +552,43 @@ class DownloaderArchitectureTest {
         }
       }
     }
+  }
+
+  @Test
+  fun `cancel right after transfer finishes cleans up non-breakpoint temp file before commit`() {
+    runBlocking {
+      val root = tempFolder.newFolder("root")
+      val url = "https://example.com/non-breakpoint.apk"
+      lateinit var downloader: Downloader
+
+      DownloaderRuntime.create {
+        setDirectory { root }
+        setTransport { _, block ->
+          block(FakeHttpResponse(200, "full-payload".toByteArray()))
+          // 模拟传输与刷盘刚结束、即将进入提交阶段时外部触发取消
+          downloader.cancel(url)
+        }
+      }.use { runtime ->
+        downloader = runtime.dirname("cancel-before-commit")
+        val result = downloader.await(DownloadRequest(url = url, preferBreakpoint = false))
+
+        assertTrue(result.exceptionOrNull() is DownloadExceptionCancellation)
+        assertTrue(root.resolve("cancel-before-commit").list().isNullOrEmpty())
+      }
+    }
+  }
+
+  @Test
+  fun `DownloadException getDesc avoids runtime class simpleName to stay readable under R8`() {
+    val context = ContextWrapper(null)
+    val wrappedIo = DownloadException(cause = IOException("No space left on device"))
+    assertEquals("java.io.IOException: No space left on device", wrappedIo.getDesc(context))
+
+    val unmappedHttpIo = DownloadExceptionHttp(cause = EOFException("peer closed"))
+    assertEquals("java.io.EOFException: peer closed", unmappedHttpIo.getDesc(context))
+
+    val bare = DownloadException()
+    assertEquals("DownloadException", bare.getDesc(context))
   }
 }
 

@@ -11,14 +11,13 @@ open class DownloadException(
 
   /** 获取本地化可读的异常描述 */
   fun getDesc(context: Context): String {
-    return buildString {
-      val formattedMessage = formatMessage(context) ?: this@DownloadException.javaClass.simpleName
-      val formattedCause = formatCause(context)
-      append(formattedMessage)
-      if (formattedMessage.isNotEmpty() && formattedCause.isNotEmpty()) {
-        append(" ")
-      }
-      append(formattedCause)
+    val formattedMessage = formatMessage(context).orEmpty()
+    val formattedCause = formatCause(context)
+    return when {
+      formattedMessage.isNotEmpty() && formattedCause.isNotEmpty() -> "$formattedMessage $formattedCause"
+      formattedMessage.isNotEmpty() -> formattedMessage
+      formattedCause.isNotEmpty() -> formattedCause
+      else -> "DownloadException"
     }
   }
 

@@ -32,26 +32,28 @@ class HttpUrlTransport : HttpTransport {
     block: suspend (HttpTransport.Response) -> Unit,
   ) {
     val activeConnection = AtomicReference<HttpURLConnection?>(null)
-    coroutineScope {
-      val abortWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
-        try {
-          awaitCancellation()
-        } finally {
-          if (!this@coroutineScope.isActive) {
-            disconnectAsync(activeConnection.getAndSet(null))
+    try {
+      coroutineScope {
+        val abortWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
+          try {
+            awaitCancellation()
+          } finally {
+            if (!this@coroutineScope.isActive) {
+              disconnectAsync(activeConnection.getAndSet(null))
+            }
           }
         }
+        try {
+          val connection = openConnectionWithRedirects(request, activeConnection)
+          block(UrlConnectionResponse(connection))
+        } finally {
+          abortWatcher.cancel()
+          disconnectAsync(activeConnection.getAndSet(null))
+        }
       }
-      try {
-        val connection = openConnectionWithRedirects(request, activeConnection)
-        block(UrlConnectionResponse(connection))
-      } catch (e: IOException) {
-        currentCoroutineContext().ensureActive()
-        throw DownloadExceptionHttp(cause = e)
-      } finally {
-        abortWatcher.cancel()
-        disconnectAsync(activeConnection.getAndSet(null))
-      }
+    } catch (e: IOException) {
+      currentCoroutineContext().ensureActive()
+      throw DownloadExceptionHttp(cause = e)
     }
   }
 }

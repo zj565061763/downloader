@@ -1,5 +1,6 @@
 package com.sd.lib.downloader.internal
 
+import com.sd.lib.downloader.exception.DownloadException
 import com.sd.lib.downloader.exception.DownloadExceptionHttp
 import com.sd.lib.downloader.exception.DownloadExceptionHttpResponseCode
 import com.sd.lib.downloader.transport.HttpTransport
@@ -33,6 +34,9 @@ internal class HttpTransferRunner(
   suspend fun transfer(params: Params) {
     try {
       executeTransfer(params)
+    } catch (e: LocalFileIoException) {
+      currentCoroutineContext().ensureActive()
+      throw DownloadException(cause = e.cause)
     } catch (e: IOException) {
       currentCoroutineContext().ensureActive()
       throw DownloadExceptionHttp(cause = e)
@@ -53,18 +57,11 @@ internal class HttpTransferRunner(
       transport.execute(rangeRequest) { response ->
         when (val code = response.code) {
           HttpURLConnection.HTTP_PARTIAL -> {
-            saveValidatorIfNeeded(params, response, true)
-            writePartialBody(
-              response = response,
-              tempFile = tempFile,
-              existingBytes = existingBytes,
-              onProgress = params.onProgress,
-            )
+            writePartialBody(params, response, existingBytes)
             completed = true
           }
           HttpURLConnection.HTTP_OK -> {
-            saveValidatorIfNeeded(params, response, false)
-            writeFullBody(response, tempFile, params.onProgress)
+            writeFullBody(params, response)
             completed = true
           }
           HTTP_RANGE_NOT_SATISFIABLE -> {
@@ -87,8 +84,7 @@ internal class HttpTransferRunner(
       if (response.code != HttpURLConnection.HTTP_OK) {
         throw DownloadExceptionHttpResponseCode(response.code)
       }
-      saveValidatorIfNeeded(params, response, false)
-      writeFullBody(response, tempFile, params.onProgress)
+      writeFullBody(params, response)
     }
   }
 }
@@ -120,19 +116,21 @@ private fun buildTransportRequest(
 
 /** 从头覆写完整响应流并校验字节数与 Content-Length 一致 */
 private suspend fun writeFullBody(
+  params: HttpTransferRunner.Params,
   response: HttpTransport.Response,
-  tempFile: File,
-  onProgress: (total: Long, current: Long) -> Unit,
 ) {
   val contentLength = parseContentLength(response)
   response.body.use { input ->
-    FileOutputStream(tempFile, false).use { output ->
+    runFileIo { FileOutputStream(params.workspace.tempFile, false) }.use { output ->
+      saveValidatorIfNeeded(params, response, false)
       val copied = input.copyStreamTo(
-        writeChunk = { buffer, count -> output.write(buffer, 0, count) },
-        onCopied = { totalCopied -> onProgress(contentLength, totalCopied) },
+        writeChunk = { buffer, count ->
+          runFileIo { output.write(buffer, 0, count) }
+        },
+        onCopied = { totalCopied -> params.onProgress(contentLength, totalCopied) },
       )
       verifyExpectedLength(expectedBytes = contentLength, copiedBytes = copied)
-      output.flush()
+      runFileIo { output.flush() }
       runCatching { output.fd.sync() }
     }
   }
@@ -140,45 +138,26 @@ private suspend fun writeFullBody(
 
 /** 从断点偏移处追加写入增量响应流并校验字节数完整性 */
 private suspend fun writePartialBody(
+  params: HttpTransferRunner.Params,
   response: HttpTransport.Response,
-  tempFile: File,
   existingBytes: Long,
-  onProgress: (total: Long, current: Long) -> Unit,
 ) {
   val partLength = parseContentLength(response)
   val totalLength = if (partLength >= 0L) existingBytes + partLength else -1L
   response.body.use { input ->
-    RandomAccessFile(tempFile, "rw").use { output ->
-      output.seek(existingBytes)
+    runFileIo { RandomAccessFile(params.workspace.tempFile, "rw") }.use { output ->
+      runFileIo { output.seek(existingBytes) }
+      saveValidatorIfNeeded(params, response, true)
       val copied = input.copyStreamTo(
-        writeChunk = { buffer, count -> output.write(buffer, 0, count) },
-        onCopied = { partCopied -> onProgress(totalLength, existingBytes + partCopied) },
+        writeChunk = { buffer, count ->
+          runFileIo { output.write(buffer, 0, count) }
+        },
+        onCopied = { partCopied -> params.onProgress(totalLength, existingBytes + partCopied) },
       )
       verifyExpectedLength(expectedBytes = partLength, copiedBytes = copied)
       runCatching { output.fd.sync() }
     }
   }
-}
-
-private suspend inline fun InputStream.copyStreamTo(
-  writeChunk: (buffer: ByteArray, count: Int) -> Unit,
-  onCopied: (totalCopied: Long) -> Unit,
-): Long {
-  var totalCopied = 0L
-  val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-  while (true) {
-    currentCoroutineContext().ensureActive()
-    val readCount = read(buffer)
-    if (readCount < 0) {
-      break
-    }
-    currentCoroutineContext().ensureActive()
-    writeChunk(buffer, readCount)
-    totalCopied += readCount
-    onCopied(totalCopied)
-  }
-  currentCoroutineContext().ensureActive()
-  return totalCopied
 }
 
 private fun verifyExpectedLength(expectedBytes: Long, copiedBytes: Long) {
@@ -220,4 +199,35 @@ private fun parseContentLength(response: HttpTransport.Response): Long {
     ?.toLongOrNull()
     ?.takeIf { it >= 0L }
     ?: -1L
+}
+
+private class LocalFileIoException(override val cause: IOException) : Exception(cause)
+
+private inline fun <T> runFileIo(block: () -> T): T {
+  return try {
+    block()
+  } catch (e: IOException) {
+    throw LocalFileIoException(e)
+  }
+}
+
+private suspend inline fun InputStream.copyStreamTo(
+  writeChunk: (buffer: ByteArray, count: Int) -> Unit,
+  onCopied: (totalCopied: Long) -> Unit,
+): Long {
+  var totalCopied = 0L
+  val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+  while (true) {
+    currentCoroutineContext().ensureActive()
+    val readCount = read(buffer)
+    if (readCount < 0) {
+      break
+    }
+    currentCoroutineContext().ensureActive()
+    writeChunk(buffer, readCount)
+    totalCopied += readCount
+    onCopied(totalCopied)
+  }
+  currentCoroutineContext().ensureActive()
+  return totalCopied
 }

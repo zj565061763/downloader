@@ -1,9 +1,12 @@
 package com.sd.lib.downloader
 
+import android.content.ContextWrapper
+import com.sd.lib.downloader.exception.DownloadException
 import com.sd.lib.downloader.exception.DownloadExceptionHttp
 import com.sd.lib.downloader.exception.DownloadExceptionHttpResponseCode
 import com.sd.lib.downloader.internal.DownloadStore
 import com.sd.lib.downloader.internal.HttpTransferRunner
+import com.sd.lib.downloader.transport.HttpTransport
 import com.sd.lib.downloader.transport.HttpUrlTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -14,6 +17,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -22,7 +26,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.BufferedReader
+import java.io.ByteArrayInputStream
 import java.io.Closeable
+import java.io.IOException
+import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.OutputStream
 import java.net.InetAddress
@@ -320,6 +327,95 @@ class HttpUrlTransportAndTransferTest {
       } catch (e: CancellationException) {
         throw e
       }
+    }
+  }
+
+  @Test
+  fun `local file open or write failure throws base DownloadException instead of DownloadExceptionHttp`() {
+    runBlocking {
+      val payload = "LOCAL_DISK_ERROR_TEST".toByteArray()
+      _server.handle { _, out ->
+        writeHttpResponse(
+          out = out,
+          status = "200 OK",
+          headers = mapOf("Content-Length" to payload.size.toString()),
+          body = payload,
+        )
+      }
+
+      // 将 tempFile 预置为目录以触发本地 FileOutputStream 打开失败的 IOException
+      val ws = newWorkspace("disk-io-error").apply {
+        tempFile.mkdirs()
+      }
+      try {
+        _runner.transfer(newParams("/disk-error.bin", ws))
+        fail("Expected DownloadException")
+      } catch (e: DownloadException) {
+        assertFalse(e is DownloadExceptionHttp)
+        assertTrue(e.cause is IOException)
+        assertTrue(e.getDesc(ContextWrapper(null)).contains("IOException") || e.getDesc(ContextWrapper(null)).contains("FileNotFoundException"))
+      }
+    }
+  }
+
+  @Test
+  fun `200 full rewrite does not overwrite old etag before old temp file is truncated`() {
+    runBlocking {
+      var callCount = 0
+      val customRunner = HttpTransferRunner { request, block ->
+        callCount++
+        if (callCount == 1) {
+          // 首次续传服务端返回 200 新版本响应头，但在打开响应流阶段即失败（此时旧 temp 尚未截断）
+          assertEquals("bytes=6-", request.headers["Range"])
+          assertEquals("\"v1\"", request.headers["If-Range"])
+          block(
+            object : HttpTransport.Response {
+              override val code: Int = 200
+              override val body: InputStream
+                get() = throw IOException("Stream open failed before truncation")
+
+              override fun header(name: String): String? {
+                return if (name.equals("ETag", ignoreCase = true)) "\"v2\"" else null
+              }
+            }
+          )
+        } else {
+          // 再次重试时仍应携带旧版 If-Range "v1"，从而触发服务端返回完整新版内容而非按 "v2" 错误 206 拼接
+          assertEquals("bytes=6-", request.headers["Range"])
+          assertEquals("\"v1\"", request.headers["If-Range"])
+          val newBytes = "NEW_VERSION_2_FULL".toByteArray()
+          block(
+            object : HttpTransport.Response {
+              override val code: Int = 200
+              override val body: InputStream get() = ByteArrayInputStream(newBytes)
+              override fun header(name: String): String? {
+                return when {
+                  name.equals("ETag", ignoreCase = true) -> "\"v2\""
+                  name.equals("Content-Length", ignoreCase = true) -> newBytes.size.toString()
+                  else -> null
+                }
+              }
+            }
+          )
+        }
+      }
+
+      val ws = newWorkspace("atomic-etag").apply {
+        tempFile.writeText("OLD_V1")
+        etagFile.writeText("\"v1\"")
+      }
+
+      try {
+        customRunner.transfer(newParams("/app.apk", ws, true))
+        fail("Expected DownloadExceptionHttp")
+      } catch (_: DownloadExceptionHttp) {
+      }
+      assertEquals("OLD_V1", ws.tempFile.readText())
+      assertEquals("\"v1\"", ws.etagFile.readText())
+
+      customRunner.transfer(newParams("/app.apk", ws, true))
+      assertEquals("NEW_VERSION_2_FULL", ws.tempFile.readText())
+      assertEquals("\"v2\"", ws.etagFile.readText())
     }
   }
 
