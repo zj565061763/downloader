@@ -50,6 +50,7 @@
 - **`takeFile` 拷贝回退尽力删源文件**：`copyAndReplaceAtomically` 在目标文件原子替换成功后即返回目标 `File`，后续 `source.delete()` 仅做尽力清理，不因源目录不可写导致删除失败而返回 `null` 误导调用方，也不为此扩大 `File?` 返回类型。
 - **同子目录同 `url` 活跃任务直接复用**：单个 `dirname` 内 `url` 为活跃任务唯一主键，同一 `url` 正在下载时后续 `submit`/`await` 直接复用进行中的任务与结果（忽略后发请求的 `fileName`、`headers` 等参数差异），不额外报错以免污染进行中任务的 `url` 状态流或引入冗余冲突状态。
 - **同名子目录冲突仅在落盘时拦截**：下载子目录由库专属管理且不创建子目录，目标文件名与已有子目录重名仅在 `commitWorkspace` 原子重命名阶段拒绝并返回 `DownloadExceptionRenameFile`，不在 `prepareWorkspace` 预先增加额外磁盘检查分支。
+- **`deleteTempFiles` 按任务粒度计数且对外隐藏内部收尾细节**：返回值统计本次立即删除与已登记待流关闭后自动删除的主临时文件数（`.etag.temp` 伴随文件不单独计数），公开 KDoc 与 `README.md` 保持简洁，不向使用者暴露内部伴随文件与异步延迟清理细节。
 
 ## 测试覆盖对照
 
