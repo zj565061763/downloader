@@ -1,9 +1,14 @@
 [![Maven Central](https://img.shields.io/maven-central/v/io.github.zj565061763.android/downloader)](https://central.sonatype.com/search?q=g:io.github.zj565061763.android+downloader)
+[![JitPack](https://jitpack.io/v/zj565061763/downloader.svg)](https://jitpack.io/#zj565061763/downloader)
 
 # Gradle
 
 ```kotlin
+// Maven Central
 implementation("io.github.zj565061763.android:downloader:$version")
+
+// JitPack
+implementation("com.github.zj565061763:downloader:$version")
 ```
 
 # 初始化
