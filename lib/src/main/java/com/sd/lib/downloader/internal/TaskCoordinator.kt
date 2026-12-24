@@ -6,12 +6,15 @@ import com.sd.lib.downloader.DownloadRequest
 import com.sd.lib.downloader.exception.DownloadException
 import com.sd.lib.downloader.exception.DownloadExceptionCancellation
 import com.sd.lib.downloader.exception.DownloadExceptionIllegalUrl
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -52,6 +55,7 @@ internal class TaskCoordinator(
     request: DownloadRequest,
     cancelOnCoroutineCancellation: Boolean,
   ): Result<File> {
+    currentCoroutineContext().ensureActive()
     if (request.url.isBlank()) {
       val exception = rejectBlankUrl(request.url)
       return Result.failure(exception)
@@ -59,7 +63,7 @@ internal class TaskCoordinator(
     val slot = getOrCreateSlot(request)
     return try {
       slot.result.await()
-    } catch (e: kotlinx.coroutines.CancellationException) {
+    } catch (e: CancellationException) {
       if (cancelOnCoroutineCancellation) {
         cancelSlot(slot)
       }

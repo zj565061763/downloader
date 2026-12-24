@@ -30,6 +30,18 @@ class DownloadStoreTest {
     assertFalse(workspace.tempFile.exists())
     assertFalse(workspace.etagFile.exists())
     assertEquals("binary-content", store.existingTargetFile(url)?.readText())
+
+    // 临时文件缺失时提交返回 false，且不破坏已存在的目标文件
+    assertFalse(store.commitWorkspace(workspace))
+    assertEquals("binary-content", store.existingTargetFile(url)?.readText())
+
+    // 覆盖更新已存在的目标文件并清理新伴随文件
+    workspace.tempFile.writeText("binary-content-v2")
+    workspace.etagFile.writeText("\"etag-v2\"")
+    assertTrue(store.commitWorkspace(workspace))
+    assertFalse(workspace.tempFile.exists())
+    assertFalse(workspace.etagFile.exists())
+    assertEquals("binary-content-v2", store.existingTargetFile(url)?.readText())
   }
 
   @Test

@@ -67,15 +67,14 @@ internal class DownloadStore(
   /** 将下载完成的临时文件原子替换为目标文件，并清理断点校验文件 */
   fun commitWorkspace(workspace: Workspace): Boolean {
     synchronized(_lock) {
-      if (!workspace.tempFile.isFile) return false
-      if (workspace.targetFile.exists()) {
-        workspace.targetFile.deleteRecursively()
-      }
-      val renamed = workspace.tempFile.renameTo(workspace.targetFile)
-      if (renamed) {
+      val replaced = replaceFile(
+        source = workspace.tempFile,
+        target = workspace.targetFile,
+      )
+      if (replaced) {
         workspace.etagFile.delete()
       }
-      return renamed
+      return replaced
     }
   }
 
@@ -219,10 +218,7 @@ internal fun copyAndReplaceAtomically(
         runCatching { output.fd.sync() }
       }
     }
-    if (destination.exists() && !destination.deleteRecursively()) {
-      return null
-    }
-    if (!tempFile.renameTo(destination)) {
+    if (!replaceFile(source = tempFile, target = destination)) {
       return null
     }
     source.delete()
@@ -234,6 +230,21 @@ internal fun copyAndReplaceAtomically(
       tempFile.delete()
     }
   }
+}
+
+/** 优先通过同目录 rename 直接原子覆盖目标文件，目标为目录或平台不支持覆盖重命名时再回退删除后重命名 */
+private fun replaceFile(
+  source: File,
+  target: File,
+): Boolean {
+  if (!source.isFile) return false
+  if (!target.isDirectory && source.renameTo(target)) {
+    return true
+  }
+  if (target.exists() && !target.deleteRecursively()) {
+    return false
+  }
+  return source.renameTo(target)
 }
 
 private fun isSameFile(first: File, second: File): Boolean {

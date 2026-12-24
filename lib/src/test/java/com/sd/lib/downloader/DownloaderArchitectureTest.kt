@@ -9,9 +9,11 @@ import com.sd.lib.downloader.exception.DownloadExceptionIllegalUrl
 import com.sd.lib.downloader.exception.DownloadExceptionTempFileNotFound
 import com.sd.lib.downloader.internal.DownloaderRuntime
 import com.sd.lib.downloader.transport.HttpTransport
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.take
@@ -298,6 +300,47 @@ class DownloaderArchitectureTest {
         releaseFinish.complete(Unit)
         val joinedFile = downloader.await(DownloadRequest(url)).getOrThrow()
         assertEquals("done", joinedFile.readText())
+      }
+    }
+  }
+
+  @Test
+  fun `await in already cancelled coroutine throws CancellationException without starting task or emitting events`() {
+    runBlocking {
+      val transportCalled = AtomicInteger(0)
+      val root = tempFolder.newFolder("root")
+
+      DownloaderRuntime.create {
+        setDirectory { root }
+        setTransport { _, block ->
+          transportCalled.incrementAndGet()
+          block(FakeHttpResponse(200, "unexpected".toByteArray()))
+        }
+      }.use { runtime ->
+        val downloader = runtime.dirname("pre-cancelled")
+        val events = CopyOnWriteArrayList<DownloadInfo>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+          downloader.downloadInfoFlow().collect { events.add(it) }
+        }
+
+        val url = "https://example.com/orphan.bin"
+        for (testUrl in listOf(url, "   ")) {
+          var threwCancellation = false
+          launch(start = CoroutineStart.UNDISPATCHED) {
+            cancel()
+            try {
+              downloader.await(DownloadRequest(testUrl))
+            } catch (_: CancellationException) {
+              threwCancellation = true
+            }
+          }.join()
+          assertTrue("Expected CancellationException for '$testUrl'", threwCancellation)
+        }
+
+        collector.cancelAndJoin()
+        assertFalse(downloader.hasTask(url))
+        assertEquals(0, transportCalled.get())
+        assertTrue(events.isEmpty())
       }
     }
   }
