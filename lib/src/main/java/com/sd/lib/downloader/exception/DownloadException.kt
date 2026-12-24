@@ -3,84 +3,76 @@ package com.sd.lib.downloader.exception
 import android.content.Context
 import com.sd.lib.downloader.R
 
-open class DownloadException @JvmOverloads constructor(
+/** 下载异常基类 */
+open class DownloadException(
   message: String? = null,
   cause: Throwable? = null,
 ) : Exception(message, cause) {
 
-  /** 异常描述 */
+  /** 获取本地化可读的异常描述 */
   fun getDesc(context: Context): String {
     return buildString {
-      val formatMessage = formatMessage(context) ?: this@DownloadException.javaClass.simpleName
-      val formatCause = formatCause(context)
-      append(formatMessage)
-      if (formatMessage.isNotEmpty() && formatCause.isNotEmpty()) append(" ")
-      append(formatCause)
+      val formattedMessage = formatMessage(context) ?: this@DownloadException.javaClass.simpleName
+      val formattedCause = formatCause(context)
+      append(formattedMessage)
+      if (formattedMessage.isNotEmpty() && formattedCause.isNotEmpty()) {
+        append(" ")
+      }
+      append(formattedCause)
     }
   }
 
-  /** 异常信息 */
+  /** 格式化主异常信息 */
   protected open fun formatMessage(context: Context): String? {
     return message
   }
 
-  /** 异常原因 */
+  /** 格式化底层原因信息 */
   protected open fun formatCause(context: Context): String {
-    return cause?.toString() ?: ""
+    return cause?.toString().orEmpty()
   }
 
   companion object {
-    internal fun wrap(e: Throwable): DownloadException {
-      return if (e is DownloadException) e else DownloadException(cause = e)
+    internal fun wrap(throwable: Throwable): DownloadException {
+      return if (throwable is DownloadException) throwable else DownloadException(cause = throwable)
     }
   }
 }
 
-/** 非法的请求（下载地址为空） */
-class DownloadExceptionIllegalRequestEmptyUrl internal constructor() : DownloadException() {
+/** 下载地址为空或格式非法 */
+class DownloadExceptionIllegalUrl internal constructor(
+  message: String? = null,
+  cause: Throwable? = null,
+) : DownloadException(message = message, cause = cause) {
   override fun formatMessage(context: Context): String {
-    return context.getString(R.string.lib_downloader_ExceptionIllegalRequestEmptyUrl)
+    return context.getString(R.string.lib_downloader_exception_empty_url)
   }
 }
 
-/** 创建临时文件异常 */
-class DownloadExceptionCreateTempFile internal constructor() : DownloadException() {
+/** 创建或访问下载目录失败 */
+class DownloadExceptionDirectory internal constructor() : DownloadException() {
   override fun formatMessage(context: Context): String {
-    return context.getString(R.string.lib_downloader_ExceptionCreateTempFile)
+    return context.getString(R.string.lib_downloader_exception_directory)
   }
 }
 
-/** 提交任务异常 */
-class DownloadExceptionSubmitTask internal constructor(cause: Throwable) : DownloadException(cause = cause) {
-  override fun formatMessage(context: Context): String {
-    return context.getString(R.string.lib_downloader_ExceptionSubmitTask)
-  }
-}
-
-/** 临时文件未找到 */
+/** 下载完成后未找到临时文件 */
 class DownloadExceptionTempFileNotFound internal constructor() : DownloadException() {
   override fun formatMessage(context: Context): String {
-    return context.getString(R.string.lib_downloader_ExceptionTempFileNotFound)
+    return context.getString(R.string.lib_downloader_exception_temp_file_not_found)
   }
 }
 
-/** 创建下载文件异常 */
-class DownloadExceptionCreateDownloadFile internal constructor() : DownloadException() {
-  override fun formatMessage(context: Context): String {
-    return context.getString(R.string.lib_downloader_ExceptionCreateDownloadFile)
-  }
-}
-
-/** 重命名文件异常 */
+/** 临时文件重命名为目标文件失败 */
 class DownloadExceptionRenameFile internal constructor() : DownloadException() {
   override fun formatMessage(context: Context): String {
-    return context.getString(R.string.lib_downloader_ExceptionRenameFile)
+    return context.getString(R.string.lib_downloader_exception_rename_file)
   }
 }
 
-/** 取消下载 */
+/** 下载任务被取消 */
 class DownloadExceptionCancellation internal constructor() : DownloadException() {
   override fun formatMessage(context: Context): String {
-    return ""
+    return context.getString(R.string.lib_downloader_exception_cancelled)
   }
 }

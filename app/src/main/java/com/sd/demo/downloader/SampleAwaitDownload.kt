@@ -6,8 +6,6 @@ import androidx.lifecycle.lifecycleScope
 import com.sd.demo.downloader.databinding.SampleAwaitDownloadBinding
 import com.sd.lib.downloader.DownloadRequest
 import com.sd.lib.downloader.Downloader
-import com.sd.lib.downloader.addTaskAwait
-import com.sd.lib.downloader.downloadInfoFlow
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -32,7 +30,7 @@ class SampleAwaitDownload : ComponentActivity() {
     }
 
     lifecycleScope.launch {
-      Downloader.downloadInfoFlow().collect { info ->
+      _downloader.downloadInfoFlow().collect { info ->
         logMsg { "collect $info" }
       }
     }
@@ -42,29 +40,26 @@ class SampleAwaitDownload : ComponentActivity() {
   private fun startDownload() {
     _awaitJob?.cancel()
     _awaitJob = lifecycleScope.launch {
-      try {
-        _downloader.addTaskAwait(
-          DownloadRequest.Builder()
-            .setPreferBreakpoint(true)
-            .build(_downloadUrl)
-        ).onSuccess {
-          logMsg { "await onSuccess $it" }
-        }.onFailure {
-          logMsg { "await onFailure $it" }
+      val request = DownloadRequest(
+        url = _downloadUrl,
+        preferBreakpoint = true,
+      )
+      _downloader.await(request)
+        .onSuccess { file ->
+          logMsg { "await onSuccess $file" }
         }
-      } catch (e: Throwable) {
-        logMsg { "await error $e" }
-        throw e
-      }
+        .onFailure { error ->
+          logMsg { "await onFailure $error" }
+        }
     }
   }
 
   /** 取消下载 */
   private fun cancelDownload() {
-    _downloader.cancelTask(_downloadUrl)
+    _downloader.cancel(_downloadUrl)
   }
 
-  /** 取消[_awaitJob]，不会取消下载任务 */
+  /** 取消等待协程，默认不会取消后台下载任务 */
   private fun cancelJob() {
     _awaitJob?.cancel()
     _awaitJob = null
@@ -74,8 +69,8 @@ class SampleAwaitDownload : ComponentActivity() {
     super.onDestroy()
     cancelDownload()
     _downloader.downloadDir {
-      deleteAllTempFile()
-      deleteAllDownloadFile()
+      deleteTempFiles()
+      deleteDownloadFiles()
     }
   }
 }

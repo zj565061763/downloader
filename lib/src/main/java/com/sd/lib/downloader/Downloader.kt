@@ -1,90 +1,57 @@
 package com.sd.lib.downloader
 
+import kotlinx.coroutines.flow.Flow
 import java.io.File
 
+/** 按子目录隔离的下载器门面，所有任务状态、文件存储与状态流均限定在当前 [dirname] 作用域内 */
 interface Downloader {
-  /** 注册回调对象，监听所有下载任务 */
-  fun registerCallback(callback: DownloadInfoCallback)
+  /** 当前下载器对应的子目录名称 */
+  val dirname: String
 
-  /** 取消注册 */
-  fun unregisterCallback(callback: DownloadInfoCallback)
+  /** 监听当前子目录所有下载任务的状态流 */
+  fun downloadInfoFlow(): Flow<DownloadInfo>
 
-  /** 获取[url]对应的下载文件，如果文件不存在则返回null */
-  fun getDownloadFile(url: String): File?
-
-  /** 访问下载目录 */
-  fun <T> downloadDir(block: DownloadDirScope.() -> T): T
-
-  /** 获取[url]对应的下载信息 */
-  fun getDownloadInfo(url: String): AccessibleDownloadInfo?
-
-  /** 是否有[url]对应的下载任务 */
-  fun hasTask(url: String): Boolean
+  /** 监听当前子目录指定 [url] 的下载状态流，订阅时若任务正在进行中会立即发送一次当前活跃状态 */
+  fun downloadInfoFlowOf(url: String): Flow<DownloadInfo>
 
   /**
-   * 添加下载任务
-   * @return true-任务添加成功或者已经添加
+   * 提交下载任务
+   * @return 任务提交成功或已在下载中返回 true，下载地址为空返回 false
    */
-  fun addTask(request: DownloadRequest): Boolean
+  fun submit(request: DownloadRequest): Boolean
 
-  /** 取消下载任务 */
-  fun cancelTask(url: String)
+  /**
+   * 提交下载任务并挂起等待结果
+   * @param request 下载请求
+   * @param cancelOnCoroutineCancellation 当前协程取消时是否联动取消下载任务，默认 false
+   */
+  suspend fun await(
+    request: DownloadRequest,
+    cancelOnCoroutineCancellation: Boolean = false,
+  ): Result<File>
+
+  /** 取消指定 [url] 的下载任务 */
+  fun cancel(url: String)
+
+  /** 取消当前子目录所有进行中的下载任务 */
+  fun cancelAll()
+
+  /** 指定 [url] 是否有进行中的下载任务 */
+  fun hasTask(url: String): Boolean
+
+  /** 获取指定 [url] 进行中的下载状态，无任务时返回 null */
+  fun getDownloadInfo(url: String): ActiveDownloadInfo?
+
+  /** 获取指定 [url] 已下载完成的文件，不存在时返回 null */
+  fun getDownloadFile(url: String): File?
+
+  /** 访问当前子目录的文件管理作用域 */
+  fun <T> downloadDir(block: DownloadDirScope.() -> T): T
 
   companion object {
-    /**
-     * 获取子目录名称为[name]的下载器，
-     * 如果[name]为空，则默认子目录为:default
-     */
-    @JvmStatic
-    fun dirname(name: String): Downloader {
-      return DownloaderImpl(dirname = name.ifEmpty { "default" })
+    /** 获取子目录名称为 [name] 的下载器实例，[name] 为空时默认使用 "default" */
+    fun dirname(name: String = "default"): Downloader {
+      return DownloaderRegistry.get().dirname(name)
     }
-  }
-}
-
-fun interface DownloadInfoCallback {
-  /** 主线程回调 */
-  fun onDownloadInfo(info: DownloadInfo)
-}
-
-private class DownloaderImpl(
-  private val dirname: String,
-) : Downloader {
-  override fun registerCallback(callback: DownloadInfoCallback) {
-    FDownloader.registerCallback(callback)
-  }
-
-  override fun unregisterCallback(callback: DownloadInfoCallback) {
-    FDownloader.unregisterCallback(callback)
-  }
-
-  override fun getDownloadFile(url: String): File? {
-    return FDownloader.getDownloadFile(dirname = dirname, url = url)
-  }
-
-  override fun <T> downloadDir(block: DownloadDirScope.() -> T): T {
-    return FDownloader.downloadDir {
-      DownloadDirScopeImpl(dirname = dirname, dir = this).block()
-    }
-  }
-
-  override fun getDownloadInfo(url: String): AccessibleDownloadInfo? {
-    return FDownloader.getDownloadInfo(url)
-  }
-
-  override fun hasTask(url: String): Boolean {
-    return FDownloader.hasTask(url)
-  }
-
-  override fun addTask(request: DownloadRequest): Boolean {
-    return FDownloader.addTask(dirname = dirname, request = request)
-  }
-
-  override fun cancelTask(url: String) {
-    FDownloader.cancelTask(url)
-  }
-
-  init {
-    require(dirname.isNotEmpty()) { "dirname is empty." }
   }
 }

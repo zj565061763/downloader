@@ -1,6 +1,13 @@
 [![Maven Central](https://img.shields.io/maven-central/v/io.github.zj565061763.android/downloader)](https://central.sonatype.com/search?q=g:io.github.zj565061763.android+downloader)
 [![JitPack](https://jitpack.io/v/zj565061763/downloader.svg)](https://jitpack.io/#zj565061763/downloader)
 
+# 特性
+
+- 按子目录隔离作用域：`Downloader.dirname(name)` 的任务状态、`Flow` 与文件管理严格限定在该子目录内，互不串台
+- 纯 Kotlin 协程原生设计：使用 `data class` 默认参数、`Duration` 超时、`await` 挂起下载与 `downloadInfoFlow` 响应式状态流
+- 安全断点续传：默认启用系统标准 HTTPS 证书校验，断点续传自动校验服务端 `ETag` / `Last-Modified`，远端文件更新时自动全量重下
+- 纯粹传输层扩展与多实例支持：内置零第三方网络库依赖的 `HttpUrlTransport`，通过 `HttpTransport` 接入 `OkHttp` 时无需重写断点与落盘逻辑；支持通过 `DownloaderClient` 创建多套独立配置实例
+
 # Gradle
 
 ```kotlin
@@ -9,99 +16,114 @@ implementation("io.github.zj565061763.android:downloader:$version")
 
 // JitPack
 implementation("com.github.zj565061763:downloader:$version")
+
+// 需显式引入协程依赖
+implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:$coroutines_version")
 ```
 
 # 初始化
 
 ```kotlin
+// 全局默认实例初始化
 DownloaderConfig.init(
-  DownloaderConfig.Builder()
-    // 设置是否输出日志（tag：FDownloader），默认：false
-    .setDebug(true)
-    .build(this)
+  DownloaderConfig(
+    context = this,
+    isDebug = true,
+    maxConcurrentTasks = 3,
+  )
 )
+
+// 按需创建独立配置实例（可选）
+val customClient = DownloaderClient(
+  DownloaderConfig(
+    context = this,
+    maxConcurrentTasks = 1,
+    transport = customTransport,
+  )
+)
+val modelDownloader = customClient.dirname("model")
 ```
 
-# 下载
+# 下载示例
 
 ```kotlin
-/** 获取子目录下载器 */
 private val _downloader = Downloader.dirname("apk")
 
-/** 下载回调 */
-private val _callback = object : DownloadInfoCallback {
-  override fun onDownloadInfo(info: DownloadInfo) {
-    // 下载信息回调
+// 监听当前子目录指定 URL 的状态流（也可使用 downloadInfoFlow() 监听该子目录全部任务）
+lifecycleScope.launch {
+  _downloader.downloadInfoFlowOf(downloadUrl).collect { info ->
+    // 处理 Initialized / Progress / Success / Cancelled / Error
   }
 }
 
-// 注册下载回调
-_downloader.registerCallback(_callback)
-
-// 取消注册下载回调
-_downloader.unregisterCallback(_callback)
-
-/** 开始下载 */
-private fun startDownload() {
-  // 构建下载请求
-  val request = DownloadRequest.Builder()
-    // 是否优先使用断点下载，默认false
-    .setPreferBreakpoint(true)
-    // 连接超时时间（毫秒），默认10秒
-    .setConnectTimeout(10_000)
-    // 下载进度通知策略，进度每增加1，通知进度回调
-    .setProgressNotifyStrategy(DownloadProgressNotifyStrategy.WhenProgressIncreased(increased = 1f))
-    // 下载地址
-    .build(_downloadUrl)
-
-  // 添加下载任务
-  _downloader.addTask(request)
-
-  // 取消下载任务
-  _downloader.cancelTask(_downloadUrl)
+// 方式一：提交任务并挂起等待结果
+lifecycleScope.launch {
+  val request = DownloadRequest(
+    url = downloadUrl,
+    preferBreakpoint = true,
+    overwrite = false,
+    connectTimeout = 10.seconds,
+  )
+  _downloader.await(request)
+    .onSuccess { file -> }
+    .onFailure { error -> }
 }
+
+// 方式二：仅异步提交或取消任务
+_downloader.submit(DownloadRequest(url = downloadUrl, preferBreakpoint = true))
+_downloader.cancel(downloadUrl)
 ```
 
-# 接口
+# 核心接口
 
 ```kotlin
 interface Downloader {
-  /** 注册回调对象，监听所有下载任务 */
-  fun registerCallback(callback: DownloadInfoCallback)
+  /** 当前下载器对应的子目录名称 */
+  val dirname: String
 
-  /** 取消注册 */
-  fun unregisterCallback(callback: DownloadInfoCallback)
+  /** 监听当前子目录所有下载任务的状态流 */
+  fun downloadInfoFlow(): Flow<DownloadInfo>
 
-  /** 获取[url]对应的下载文件，如果文件不存在则返回null */
-  fun getDownloadFile(url: String): File?
-
-  /** 访问下载目录 */
-  fun <T> downloadDir(block: DownloadDirScope.() -> T): T
-
-  /** 获取[url]对应的下载信息 */
-  fun getDownloadInfo(url: String): AccessibleDownloadInfo?
-
-  /** 是否有[url]对应的下载任务 */
-  fun hasTask(url: String): Boolean
+  /** 监听当前子目录指定 [url] 的下载状态流，订阅时若任务正在进行中会立即发送一次当前活跃状态 */
+  fun downloadInfoFlowOf(url: String): Flow<DownloadInfo>
 
   /**
-   * 添加下载任务
-   * @return true-任务添加成功或者已经添加
+   * 提交下载任务
+   * @return 任务提交成功或已在下载中返回 true，下载地址为空返回 false
    */
-  fun addTask(request: DownloadRequest): Boolean
+  fun submit(request: DownloadRequest): Boolean
 
-  /** 取消下载任务 */
-  fun cancelTask(url: String)
+  /**
+   * 提交下载任务并挂起等待结果
+   * @param request 下载请求
+   * @param cancelOnCoroutineCancellation 当前协程取消时是否联动取消下载任务，默认 false
+   */
+  suspend fun await(
+    request: DownloadRequest,
+    cancelOnCoroutineCancellation: Boolean = false,
+  ): Result<File>
+
+  /** 取消指定 [url] 的下载任务 */
+  fun cancel(url: String)
+
+  /** 取消当前子目录所有进行中的下载任务 */
+  fun cancelAll()
+
+  /** 指定 [url] 是否有进行中的下载任务 */
+  fun hasTask(url: String): Boolean
+
+  /** 获取指定 [url] 进行中的下载状态，无任务时返回 null */
+  fun getDownloadInfo(url: String): ActiveDownloadInfo?
+
+  /** 获取指定 [url] 已下载完成的文件，不存在时返回 null */
+  fun getDownloadFile(url: String): File?
+
+  /** 访问当前子目录的文件管理作用域 */
+  fun <T> downloadDir(block: DownloadDirScope.() -> T): T
 
   companion object {
-    /**
-     * 获取子目录名称为[name]的下载器，
-     * 如果[name]为空，则默认子目录为:default
-     */
-    @JvmStatic
-    fun dirname(name: String): Downloader {
-      return DownloaderImpl(dirname = name.ifEmpty { "default" })
-    }
+    /** 获取子目录名称为 [name] 的下载器实例，[name] 为空时默认使用 "default" */
+    fun dirname(name: String = "default"): Downloader
   }
 }
 ```
@@ -110,28 +132,25 @@ interface Downloader {
 sealed interface DownloadInfo {
   val url: String
 
-  /** 初始化 */
-  data class Initialized(override val url: String) : DownloadInfo, AccessibleDownloadInfo
+  /** 任务已初始化（等待并发槽或建立连接中） */
+  data class Initialized(override val url: String) : DownloadInfo, ActiveDownloadInfo
 
-  /** 取消中（底层实现是异步取消时才有这个状态） */
-  data class Cancelling(override val url: String) : DownloadInfo, AccessibleDownloadInfo
-
-  /** 下载中 */
+  /** 下载传输中 */
   data class Progress(
     override val url: String,
-    /** 总数量 */
     val total: Long,
-    /** 已传输数量 */
     val current: Long,
-    /** 传输进度[0-100] */
     val progress: Float,
-  ) : DownloadInfo, AccessibleDownloadInfo
+  ) : DownloadInfo, ActiveDownloadInfo
 
   /** 下载成功 */
   data class Success(
     override val url: String,
     val file: File,
   ) : DownloadInfo
+
+  /** 下载已取消 */
+  data class Cancelled(override val url: String) : DownloadInfo
 
   /** 下载失败 */
   data class Error(
@@ -140,29 +159,28 @@ sealed interface DownloadInfo {
   ) : DownloadInfo
 }
 
-sealed interface AccessibleDownloadInfo
+sealed interface ActiveDownloadInfo : DownloadInfo
 ```
 
 ```kotlin
 interface DownloadDirScope {
-  /** 删除子目录下的所有临时文件（不含下载中的临时文件），并返回删除的个数 */
-  fun deleteAllTempFile(): Int
+  /** 删除子目录下所有未在使用中的临时文件，返回删除的个数 */
+  fun deleteTempFiles(): Int
 
-  /** 删除子目录下的所有下载文件（不含临时文件），并返回删除的个数 */
-  fun deleteAllDownloadFile(): Int
+  /** 删除子目录下所有已完成的下载文件（不含临时文件），返回删除的个数 */
+  fun deleteDownloadFiles(): Int
 
-  /** 不删除[url]对应的下载文件，其他逻辑同[deleteAllDownloadFile] */
-  fun deleteAllDownloadFileExcept(url: String): Int
+  /** 删除除 [url] 对应文件外的所有已完成下载文件，返回删除的个数 */
+  fun deleteDownloadFilesExcept(url: String): Int
 
-  /** 根据文件名称[name]获取下载文件，如果文件不存在则返回null */
-  fun getDownloadFileByName(name: String): File?
+  /** 根据文件名 [name] 获取已存在的下载文件，不存在时返回 null */
+  fun getFileByName(name: String): File?
 
   /**
-   * 把[file]移动到下载目录并返回移动后的文件，如果文件已存在则覆盖，
-   * 移动后的文件名为[name]，如果[name]为空则使用[file]的文件名。
+   * 将 [file] 移动到当前下载子目录并命名为 [name]（为空时沿用原文件名），目标已存在时覆盖。
    *
-   * 注意：如果[file]或者[name]的扩展名为temp，则返回null
+   * 若 [file] 不存在，或源文件、目标文件的扩展名为保留的 `temp`，则返回 null。
    */
-  fun takeFile(file: File, name: String): File?
+  fun takeFile(file: File, name: String = ""): File?
 }
 ```

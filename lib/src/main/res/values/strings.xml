@@ -1,14 +1,13 @@
 <resources>
-    <string name="lib_downloader_ExceptionIllegalRequestEmptyUrl">下载地址为空</string>
-    <string name="lib_downloader_ExceptionCreateTempFile">创建临时文件失败</string>
-    <string name="lib_downloader_ExceptionSubmitTask">提交任务失败</string>
-    <string name="lib_downloader_ExceptionTempFileNotFound">未找到临时文件</string>
-    <string name="lib_downloader_ExceptionCreateDownloadFile">创建下载文件失败</string>
-    <string name="lib_downloader_ExceptionRenameFile">重命名文件失败</string>
-    <string name="lib_downloader_ExceptionHttpResponseCode">响应异常</string>
-    <string name="lib_downloader_ExceptionHttp_ConnectException">连接失败</string>
-    <string name="lib_downloader_ExceptionHttp_SocketException">Socket连接失败</string>
-    <string name="lib_downloader_ExceptionHttp_SocketTimeoutException">连接超时</string>
-    <string name="lib_downloader_ExceptionHttp_UnknownHostException">Host连接失败</string>
-    <string name="lib_downloader_ExceptionHttp_SSLHandshakeException">SSL连接失败</string>
+    <string name="lib_downloader_exception_empty_url">下载地址为空</string>
+    <string name="lib_downloader_exception_directory">创建下载目录失败</string>
+    <string name="lib_downloader_exception_temp_file_not_found">未找到临时文件</string>
+    <string name="lib_downloader_exception_rename_file">重命名文件失败</string>
+    <string name="lib_downloader_exception_cancelled">已取消下载</string>
+    <string name="lib_downloader_exception_http_response_code">响应异常</string>
+    <string name="lib_downloader_exception_http_connect">连接失败</string>
+    <string name="lib_downloader_exception_http_socket">Socket连接失败</string>
+    <string name="lib_downloader_exception_http_timeout">连接超时</string>
+    <string name="lib_downloader_exception_http_unknown_host">Host连接失败</string>
+    <string name="lib_downloader_exception_http_ssl">SSL连接失败</string>
 </resources>

@@ -6,8 +6,6 @@ import androidx.lifecycle.lifecycleScope
 import com.sd.demo.downloader.databinding.SampleTakeFileBinding
 import com.sd.lib.downloader.DownloadRequest
 import com.sd.lib.downloader.Downloader
-import com.sd.lib.downloader.addTaskAwait
-import com.sd.lib.downloader.downloadInfoFlow
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -30,12 +28,12 @@ class SampleTakeFile : ComponentActivity() {
     }
 
     lifecycleScope.launch {
-      Downloader.downloadInfoFlow().collect { info ->
+      _downloader.downloadInfoFlow().collect { info ->
         logMsg { info.toString() }
       }
     }
 
-    val takeFile = _downloader.downloadDir { getDownloadFileByName(_takeFilename) }
+    val takeFile = _downloader.downloadDir { getFileByName(_takeFilename) }
     logMsg { "takeFile:$takeFile" }
   }
 
@@ -43,23 +41,25 @@ class SampleTakeFile : ComponentActivity() {
   private fun startDownload() {
     _awaitJob?.cancel()
     _awaitJob = lifecycleScope.launch {
-      _downloader.addTaskAwait(
-        DownloadRequest.Builder()
-          .setPreferBreakpoint(true)
-          .build(_downloadUrl)
-      ).onSuccess { file ->
-        logMsg { "await onSuccess $file" }
-        val takeFile = _downloader.downloadDir { takeFile(file, _takeFilename) }
-        logMsg { "await onSuccess takeFile:$takeFile" }
-      }.onFailure {
-        logMsg { "await onFailure $it" }
-      }
+      val request = DownloadRequest(
+        url = _downloadUrl,
+        preferBreakpoint = true,
+      )
+      _downloader.await(request)
+        .onSuccess { file ->
+          logMsg { "await onSuccess $file" }
+          val takeFile = _downloader.downloadDir { takeFile(file, _takeFilename) }
+          logMsg { "await onSuccess takeFile:$takeFile" }
+        }
+        .onFailure { error ->
+          logMsg { "await onFailure $error" }
+        }
     }
   }
 
   /** 取消下载 */
   private fun cancelDownload() {
-    _downloader.cancelTask(_downloadUrl)
+    _downloader.cancel(_downloadUrl)
   }
 
   override fun onDestroy() {

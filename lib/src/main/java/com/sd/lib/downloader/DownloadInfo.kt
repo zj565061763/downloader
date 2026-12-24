@@ -3,31 +3,33 @@ package com.sd.lib.downloader
 import com.sd.lib.downloader.exception.DownloadException
 import java.io.File
 
+/** 下载任务状态与结果事件 */
 sealed interface DownloadInfo {
+  /** 下载地址 */
   val url: String
 
-  /** 初始化 */
-  data class Initialized(override val url: String) : DownloadInfo, AccessibleDownloadInfo
+  /** 任务已初始化（等待并发槽或建立连接中） */
+  data class Initialized(override val url: String) : DownloadInfo, ActiveDownloadInfo
 
-  /** 取消中（底层实现是异步取消时才有这个状态） */
-  data class Cancelling(override val url: String) : DownloadInfo, AccessibleDownloadInfo
-
-  /** 下载中 */
+  /** 下载传输中 */
   data class Progress(
     override val url: String,
-    /** 总数量 */
+    /** 总字节数，未知时为 -1 */
     val total: Long,
-    /** 已传输数量 */
+    /** 已传输字节数 */
     val current: Long,
-    /** 传输进度[0-100] */
+    /** 传输进度百分比 [0f, 100f] */
     val progress: Float,
-  ) : DownloadInfo, AccessibleDownloadInfo
+  ) : DownloadInfo, ActiveDownloadInfo
 
   /** 下载成功 */
   data class Success(
     override val url: String,
     val file: File,
   ) : DownloadInfo
+
+  /** 下载已取消 */
+  data class Cancelled(override val url: String) : DownloadInfo
 
   /** 下载失败 */
   data class Error(
@@ -36,4 +38,5 @@ sealed interface DownloadInfo {
   ) : DownloadInfo
 }
 
-sealed interface AccessibleDownloadInfo
+/** 进行中的下载状态 */
+sealed interface ActiveDownloadInfo : DownloadInfo

@@ -22,10 +22,17 @@ android {
     jvmTarget = "1.8"
     moduleName = "com.sd.lib.downloader"
   }
+
+  testOptions {
+    unitTests.isReturnDefaultValues = true
+  }
 }
 
 dependencies {
   compileOnly(libs.kotlin.coroutines)
+  testImplementation(libs.junit)
+  testImplementation(libs.kotlin.coroutines)
+  testImplementation(libs.kotlin.coroutines.test)
 }
 
 mavenPublishing {

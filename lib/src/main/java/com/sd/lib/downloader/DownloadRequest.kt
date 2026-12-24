@@ -1,59 +1,37 @@
 package com.sd.lib.downloader
 
-import com.sd.lib.downloader.executor.DownloadExecutor
+import kotlin.time.Duration
 
-class DownloadRequest private constructor(builder: Builder) {
+/** 下载请求参数 */
+data class DownloadRequest(
   /** 下载地址 */
-  val url: String
-
-  /** 是否需要断点下载 */
-  val preferBreakpoint: Boolean
-
-  /** 连接超时时间（毫秒） */
-  val connectTimeout: Long
-
-  /** 下载进度通知策略 */
-  val progressNotifyStrategy: DownloadProgressNotifyStrategy
-
+  val url: String,
+  /** 自定义 HTTP 请求头 */
+  val headers: Map<String, String> = emptyMap(),
+  /** 是否开启断点续传，开启后取消或失败时保留临时文件供下次续传 */
+  val preferBreakpoint: Boolean = false,
+  /** 目标文件已存在时是否重新下载并覆盖，为 false 时直接返回已有文件 */
+  val overwrite: Boolean = false,
+  /** 连接超时时间，为 null 时使用客户端默认配置 */
+  val connectTimeout: Duration? = null,
+  /** 读取超时时间，为 null 时使用客户端默认配置 */
+  val readTimeout: Duration? = null,
+  /** 进度通知策略，为 null 时使用客户端默认配置 */
+  val progressStrategy: DownloadProgressStrategy? = null,
+) {
   init {
-    this.url = builder.url
-    this.preferBreakpoint = builder.preferBreakpoint
-    this.connectTimeout = builder.connectTimeout ?: DownloaderConfig.get().connectionTimeout
-    this.progressNotifyStrategy = builder.progressNotifyStrategy ?: DownloaderConfig.get().progressNotifyStrategy
-  }
-
-  class Builder {
-    internal lateinit var url: String
-      private set
-
-    internal var preferBreakpoint: Boolean = false
-      private set
-
-    internal var connectTimeout: Long? = null
-      private set
-
-    internal var progressNotifyStrategy: DownloadProgressNotifyStrategy? = null
-      private set
-
-    /** 是否优先使用断点下载，默认跟随[DownloadExecutor]配置 */
-    fun setPreferBreakpoint(preferBreakpoint: Boolean) = apply {
-      this.preferBreakpoint = preferBreakpoint
+    for (name in headers.keys) {
+      require(name.isNotBlank()) { "Header name is blank." }
     }
-
-    /** 连接超时时间（毫秒），默认10秒 */
-    fun setConnectTimeout(timeout: Long) = apply {
-      require(timeout > 0)
-      this.connectTimeout = timeout
+    if (connectTimeout != null) {
+      require(connectTimeout.isPositive() && connectTimeout.isFinite()) {
+        "connectTimeout must be positive and finite."
+      }
     }
-
-    /** 下载进度通知策略 */
-    fun setProgressNotifyStrategy(strategy: DownloadProgressNotifyStrategy) = apply {
-      this.progressNotifyStrategy = strategy
-    }
-
-    fun build(url: String): DownloadRequest {
-      this.url = url
-      return DownloadRequest(this)
+    if (readTimeout != null) {
+      require(readTimeout.isPositive() && readTimeout.isFinite()) {
+        "readTimeout must be positive and finite."
+      }
     }
   }
 }

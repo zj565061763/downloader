@@ -7,9 +7,10 @@ class App : Application() {
   override fun onCreate() {
     super.onCreate()
     DownloaderConfig.init(
-      DownloaderConfig.Builder()
-        .setDebug(true)
-        .build(this)
+      DownloaderConfig(
+        context = this,
+        isDebug = true,
+      )
     )
   }
 }
