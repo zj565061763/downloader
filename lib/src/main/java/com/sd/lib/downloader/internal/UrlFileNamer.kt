@@ -1,10 +1,33 @@
 package com.sd.lib.downloader.internal
 
+import com.sd.lib.downloader.exception.DownloadExceptionIllegalUrl
+import java.net.MalformedURLException
+import java.net.URL
 import java.security.MessageDigest
 
 internal const val EXT_TEMP = "temp"
 internal const val ETAG_TEMP_SUFFIX = ".etag.temp"
 private const val MAX_EXTENSION_LENGTH = 10
+
+/** 校验并解析 HTTP/HTTPS 下载地址，地址为空、格式非法或协议不支持时抛出 [DownloadExceptionIllegalUrl] */
+internal fun parseHttpUrl(rawUrl: String): URL {
+  if (rawUrl.isBlank()) {
+    throw DownloadExceptionIllegalUrl.emptyUrl()
+  }
+  val url = try {
+    URL(rawUrl)
+  } catch (e: MalformedURLException) {
+    throw DownloadExceptionIllegalUrl(message = rawUrl, cause = e)
+  }
+  val protocol = url.protocol.lowercase()
+  if (protocol != "http" && protocol != "https") {
+    throw DownloadExceptionIllegalUrl(message = "Unsupported protocol: $protocol")
+  }
+  if (url.host.isNullOrBlank()) {
+    throw DownloadExceptionIllegalUrl(message = "Missing host: $rawUrl")
+  }
+  return url
+}
 
 /** 将下载地址映射为目标保存文件名（MD5 + 安全扩展名） */
 internal fun urlToTargetFileName(url: String): String {

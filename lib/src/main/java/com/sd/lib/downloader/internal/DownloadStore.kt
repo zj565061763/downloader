@@ -3,11 +3,13 @@ package com.sd.lib.downloader.internal
 import java.io.File
 import java.io.IOException
 
-/** 单个下载子目录的文件存储管理器，所有目录级读写通过实例锁串行化 */
+/** 单个下载子目录的文件存储管理器，目录路径惰性求值且所有目录级读写通过实例锁串行化 */
 internal class DownloadStore(
-  private val directory: File,
+  private val directoryProvider: () -> File?,
 ) {
   private val _lock = Any()
+
+  constructor(directory: File) : this(directoryProvider = { directory })
 
   /** 单次下载任务对应的工作文件集合 */
   class Workspace(
@@ -33,8 +35,8 @@ internal class DownloadStore(
   fun existingTargetFile(url: String): File? {
     if (url.isBlank()) return null
     synchronized(_lock) {
-      if (!directory.isDirectory) return null
-      val file = directory.resolve(urlToTargetFileName(url))
+      val dir = resolveExistingDirectoryLocked() ?: return null
+      val file = dir.resolve(urlToTargetFileName(url))
       return file.takeIf { it.isFile }
     }
   }
@@ -43,8 +45,8 @@ internal class DownloadStore(
   fun existingNamedFile(name: String): File? {
     if (!isValidSingleFileName(name) || isTempFileName(name)) return null
     synchronized(_lock) {
-      if (!directory.isDirectory) return null
-      return directory.resolve(name).takeIf { it.isFile }
+      val dir = resolveExistingDirectoryLocked() ?: return null
+      return dir.resolve(name).takeIf { it.isFile }
     }
   }
 
@@ -96,7 +98,8 @@ internal class DownloadStore(
   /** 删除不属于 [activeKeys] 的所有临时文件，返回删除的主临时文件个数 */
   fun deleteTempFiles(activeKeys: Set<String>): Int {
     synchronized(_lock) {
-      val files = directory.listFiles() ?: return 0
+      val dir = resolveExistingDirectoryLocked() ?: return 0
+      val files = dir.listFiles() ?: return 0
       val protectedNames = HashSet<String>(activeKeys.size * 2)
       for (key in activeKeys) {
         protectedNames.add(keyToTempFileName(key))
@@ -121,7 +124,8 @@ internal class DownloadStore(
   fun deleteDownloadFiles(exceptUrl: String? = null): Int {
     val exceptName = exceptUrl?.takeIf { it.isNotBlank() }?.let(::urlToTargetFileName)
     synchronized(_lock) {
-      val files = directory.listFiles() ?: return 0
+      val dir = resolveExistingDirectoryLocked() ?: return 0
+      val files = dir.listFiles() ?: return 0
       var count = 0
       for (file in files) {
         if (isTempFileName(file.name) || file.name == exceptName) {
@@ -142,10 +146,16 @@ internal class DownloadStore(
     }
   }
 
+  private fun resolveExistingDirectoryLocked(): File? {
+    val dir = runCatching { directoryProvider() }.getOrNull() ?: return null
+    return dir.takeIf { it.isDirectory }
+  }
+
   private fun ensureDirectoryLocked(): File? {
-    if (directory.isDirectory) return directory
-    if (directory.isFile && !directory.delete()) return null
-    return if (directory.mkdirs() || directory.isDirectory) directory else null
+    val dir = runCatching { directoryProvider() }.getOrNull() ?: return null
+    if (dir.isDirectory) return dir
+    if (dir.isFile && !dir.delete()) return null
+    return if (dir.mkdirs() || dir.isDirectory) dir else null
   }
 }
 

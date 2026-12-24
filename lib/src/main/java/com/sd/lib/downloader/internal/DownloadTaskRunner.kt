@@ -2,7 +2,6 @@ package com.sd.lib.downloader.internal
 
 import com.sd.lib.downloader.DownloadInfo
 import com.sd.lib.downloader.DownloadRequest
-import com.sd.lib.downloader.DownloaderConfig
 import com.sd.lib.downloader.exception.DownloadExceptionDirectory
 import com.sd.lib.downloader.exception.DownloadException
 import com.sd.lib.downloader.exception.DownloadExceptionRenameFile
@@ -16,7 +15,7 @@ import java.io.File
 
 /** 单次下载任务的执行流水线，负责缓存复用检查、并发槽申请、断点传输调用与临时文件原子提交 */
 internal class DownloadTaskRunner(
-  private val config: DownloaderConfig,
+  private val settings: DownloaderSettings,
   private val store: DownloadStore,
   private val transferRunner: HttpTransferRunner,
   private val semaphore: Semaphore,
@@ -32,6 +31,8 @@ internal class DownloadTaskRunner(
     tryClaimCommit: () -> Boolean,
     onProgress: (DownloadInfo.Progress) -> Unit,
   ): File {
+    parseHttpUrl(request.url)
+
     // 1. 未开启覆盖时优先检查本地已完成文件，命中后无需占用并发下载槽位
     tryReuseExistingFile(request = request, tryClaimCommit = tryClaimCommit)?.also { cached ->
       return cached
@@ -50,15 +51,15 @@ internal class DownloadTaskRunner(
 
       val throttler = ProgressThrottler(
         url = request.url,
-        strategy = request.progressStrategy ?: config.progressStrategy,
+        strategy = request.progressStrategy ?: settings.progressStrategy,
       )
       val transferParams = HttpTransferRunner.Params(
         url = request.url,
         headers = request.headers,
         workspace = workspace,
         preferBreakpoint = request.preferBreakpoint,
-        connectTimeout = request.connectTimeout ?: config.connectTimeout,
-        readTimeout = request.readTimeout ?: config.readTimeout,
+        connectTimeout = request.connectTimeout ?: settings.connectTimeout,
+        readTimeout = request.readTimeout ?: settings.readTimeout,
         onProgress = { total, current ->
           throttler.onBytesTransferred(total, current)?.also(onProgress)
         },

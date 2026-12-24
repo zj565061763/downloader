@@ -4,9 +4,9 @@
 # 特性
 
 - 按子目录隔离作用域：`Downloader.dirname(name)` 的任务状态、`Flow` 与文件管理严格限定在该子目录内，互不串台
-- 纯 Kotlin 协程原生设计：使用 `data class` 默认参数、`Duration` 超时、`await` 挂起下载与 `downloadInfoFlow` 响应式状态流
-- 安全断点续传：默认启用系统标准 HTTPS 证书校验，断点续传自动校验服务端 `ETag` / `Last-Modified`，远端文件更新时自动全量重下
-- 纯粹传输层扩展与多实例支持：内置零第三方网络库依赖的 `HttpUrlTransport`，通过 `HttpTransport` 接入 `OkHttp` 时无需重写断点与落盘逻辑；支持通过 `DownloaderClient` 创建多套独立配置实例
+- 纯 Kotlin 协程原生设计：提供 `Downloader.init(context) { ... }` 极简初始化、`data class` 请求默认参数、`Duration` 超时、`await` 挂起下载与 `downloadInfoFlow` 状态流
+- 冷启动零主线程 I/O：下载目录与进程名推迟到后台线程首次访问时惰性解析并缓存，不阻塞 `Application.onCreate`
+- 安全断点续传与纯粹传输扩展：默认启用标准 HTTPS 证书校验，自动通过 `ETag` / `Last-Modified` 校验断点一致性；通过 `HttpTransport` 接入 `OkHttp` 时无需重写断点与落盘逻辑
 
 # Gradle
 
@@ -24,24 +24,16 @@ implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:$coroutines_ver
 # 初始化
 
 ```kotlin
-// 全局默认实例初始化
-DownloaderConfig.init(
-  DownloaderConfig(
-    context = this,
-    isDebug = true,
-    maxConcurrentTasks = 3,
-  )
-)
+// 默认初始化
+Downloader.init(this)
 
-// 按需创建独立配置实例（可选）
-val customClient = DownloaderClient(
-  DownloaderConfig(
-    context = this,
-    maxConcurrentTasks = 1,
-    transport = customTransport,
-  )
-)
-val modelDownloader = customClient.dirname("model")
+// 自定义配置初始化
+Downloader.init(this) {
+  setDebug(true)
+  setMaxConcurrentTasks(3)
+  setConnectTimeout(10.seconds)
+  setReadTimeout(15.seconds)
+}
 ```
 
 # 下载示例
@@ -122,9 +114,40 @@ interface Downloader {
   fun <T> downloadDir(block: DownloadDirScope.() -> T): T
 
   companion object {
+    /** 初始化下载器，首次初始化成功返回 true，已初始化过返回 false */
+    fun init(
+      context: Context,
+      initBlock: DownloaderInitScope.() -> Unit = {},
+    ): Boolean
+
     /** 获取子目录名称为 [name] 的下载器实例，[name] 为空时默认使用 "default" */
     fun dirname(name: String = "default"): Downloader
   }
+}
+```
+
+```kotlin
+interface DownloaderInitScope {
+  /** 设置是否开启调试日志（Log tag: FDownloader），默认 false */
+  fun setDebug(debug: Boolean)
+
+  /** 设置获取下载根目录的方法，在后台线程首次访问存储时惰性调用 */
+  fun setDirectory(directory: () -> File?)
+
+  /** 设置全局最大并发下载任务数，默认 3 */
+  fun setMaxConcurrentTasks(maxConcurrentTasks: Int)
+
+  /** 设置默认连接超时时间，默认 10 秒 */
+  fun setConnectTimeout(timeout: Duration)
+
+  /** 设置默认读取超时时间，默认 15 秒 */
+  fun setReadTimeout(timeout: Duration)
+
+  /** 设置默认进度通知策略，默认每增长 1% 通知一次 */
+  fun setProgressStrategy(strategy: DownloadProgressStrategy)
+
+  /** 设置自定义 HTTP 传输实现，默认使用 [HttpUrlTransport] */
+  fun setTransport(transport: HttpTransport)
 }
 ```
 

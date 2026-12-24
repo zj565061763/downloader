@@ -3,6 +3,7 @@ package com.sd.lib.downloader.transport
 import com.sd.lib.downloader.exception.DownloadExceptionHttp
 import com.sd.lib.downloader.exception.DownloadExceptionHttpResponseCode
 import com.sd.lib.downloader.exception.DownloadExceptionIllegalUrl
+import com.sd.lib.downloader.internal.parseHttpUrl
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -71,12 +72,13 @@ private class UrlConnectionResponse(
   }
 }
 
-/** 打开 HTTP 连接并自动跟随最多 [MAX_REDIRECTS] 次重定向 */
+/** 打开 HTTP 连接并自动跟随最多 [MAX_REDIRECTS] 次重定向，跨域重定向时自动剥离敏感鉴权头 */
 private suspend fun openConnectionWithRedirects(
   request: HttpTransport.Request,
   activeConnection: AtomicReference<HttpURLConnection?>,
 ): HttpURLConnection {
   var currentUrl = parseHttpUrl(request.url)
+  var preserveSensitiveHeaders = true
   repeat(MAX_REDIRECTS + 1) {
     currentCoroutineContext().ensureActive()
     val connection = (currentUrl.openConnection() as HttpURLConnection).apply {
@@ -86,7 +88,9 @@ private suspend fun openConnectionWithRedirects(
       readTimeout = request.readTimeout.toTimeoutMillisInt()
       setRequestProperty("Accept-Encoding", "identity")
       for ((name, value) in request.headers) {
-        setRequestProperty(name, value)
+        if (preserveSensitiveHeaders || !isSensitiveRedirectHeader(name)) {
+          setRequestProperty(name, value)
+        }
       }
     }
     disconnectAsync(activeConnection.getAndSet(connection))
@@ -101,22 +105,13 @@ private suspend fun openConnectionWithRedirects(
     if (location.isNullOrBlank()) {
       throw DownloadExceptionHttpResponseCode(code)
     }
-    currentUrl = resolveRedirectUrl(currentUrl, location)
+    val nextUrl = resolveRedirectUrl(currentUrl, location)
+    if (!isSameOrigin(currentUrl, nextUrl)) {
+      preserveSensitiveHeaders = false
+    }
+    currentUrl = nextUrl
   }
   throw DownloadExceptionHttp("Too many redirects")
-}
-
-private fun parseHttpUrl(rawUrl: String): URL {
-  val url = try {
-    URL(rawUrl)
-  } catch (e: MalformedURLException) {
-    throw DownloadExceptionIllegalUrl(message = rawUrl, cause = e)
-  }
-  val protocol = url.protocol.lowercase()
-  if (protocol != "http" && protocol != "https") {
-    throw DownloadExceptionIllegalUrl(message = "Unsupported protocol: $protocol")
-  }
-  return url
 }
 
 private fun resolveRedirectUrl(base: URL, location: String): URL {
@@ -129,6 +124,9 @@ private fun resolveRedirectUrl(base: URL, location: String): URL {
   if (protocol != "http" && protocol != "https") {
     throw DownloadExceptionIllegalUrl(message = "Unsupported redirect protocol: $protocol")
   }
+  if (target.host.isNullOrBlank()) {
+    throw DownloadExceptionIllegalUrl(message = "Missing redirect host: $location")
+  }
   return target
 }
 
@@ -140,12 +138,28 @@ private fun isRedirectCode(code: Int): Boolean {
     code == HTTP_PERM_REDIRECT
 }
 
+private fun isSensitiveRedirectHeader(name: String): Boolean {
+  return name.equals("Authorization", ignoreCase = true) ||
+    name.equals("Proxy-Authorization", ignoreCase = true) ||
+    name.equals("Cookie", ignoreCase = true)
+}
+
 /** 异步断开连接，避免在主线程或取消调用方线程上执行阻塞的网络关闭操作 */
 private fun disconnectAsync(connection: HttpURLConnection?) {
   if (connection == null) return
   Dispatchers.IO.dispatch(EmptyCoroutineContext, Runnable {
     runCatching { connection.disconnect() }
   })
+}
+
+private fun isSameOrigin(first: URL, second: URL): Boolean {
+  return first.protocol.equals(second.protocol, ignoreCase = true) &&
+    first.host.equals(second.host, ignoreCase = true) &&
+    effectivePort(first) == effectivePort(second)
+}
+
+private fun effectivePort(url: URL): Int {
+  return if (url.port != -1) url.port else url.defaultPort
 }
 
 private fun Duration.toTimeoutMillisInt(): Int {

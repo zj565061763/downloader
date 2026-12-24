@@ -1,6 +1,8 @@
 package com.sd.lib.downloader
 
 import com.sd.lib.downloader.exception.DownloadExceptionCancellation
+import com.sd.lib.downloader.exception.DownloadExceptionIllegalUrl
+import com.sd.lib.downloader.internal.DownloaderRuntime
 import com.sd.lib.downloader.transport.HttpTransport
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -28,273 +30,304 @@ class DownloaderArchitectureTest {
   val tempFolder = TemporaryFolder()
 
   @Test
-  fun `different dirnames isolate tasks files and events for identical url`() = runBlocking {
-    val transport = HttpTransport { request, block ->
-      delay(30L)
-      val payload = "payload:${request.url}".toByteArray()
-      block(FakeHttpResponse(code = 200, bytes = payload))
-    }
+  fun `different dirnames isolate tasks files and events for identical url`() {
+    runBlocking {
+      val root = tempFolder.newFolder("root")
+      DownloaderRuntime.create {
+        setDirectory { root }
+        setTransport { request, block ->
+          delay(30L)
+          val payload = "payload:${request.url}".toByteArray()
+          block(FakeHttpResponse(code = 200, bytes = payload))
+        }
+      }.use { runtime ->
+        val apkDownloader = runtime.dirname("apk")
+        val cacheDownloader = runtime.dirname("cache")
+        val apkEvents = CopyOnWriteArrayList<DownloadInfo>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+          apkDownloader.downloadInfoFlow().collect { info -> apkEvents.add(info) }
+        }
 
-    DownloaderClient(
-      DownloaderConfig(
-        directory = tempFolder.newFolder("root"),
-        transport = transport,
-      )
-    ).use { client ->
-      val apkDownloader = client.dirname("apk")
-      val cacheDownloader = client.dirname("cache")
-      val apkEvents = CopyOnWriteArrayList<DownloadInfo>()
-      val collector = launch(start = CoroutineStart.UNDISPATCHED) {
-        apkDownloader.downloadInfoFlow().collect { info -> apkEvents.add(info) }
+        val sameUrl = "https://cdn.example.com/shared.apk?token=1.2"
+        val deferredApk = async { apkDownloader.await(DownloadRequest(sameUrl)) }
+        val deferredCache = async { cacheDownloader.await(DownloadRequest(sameUrl)) }
+
+        val apkFile = deferredApk.await().getOrThrow()
+        val cacheFile = deferredCache.await().getOrThrow()
+        collector.cancelAndJoin()
+
+        assertNotEquals(apkFile.absolutePath, cacheFile.absolutePath)
+        assertEquals(apkFile, apkDownloader.getDownloadFile(sameUrl))
+        assertEquals(cacheFile, cacheDownloader.getDownloadFile(sameUrl))
+
+        val successEvents = apkEvents.filterIsInstance<DownloadInfo.Success>()
+        assertEquals(1, successEvents.size)
+        assertEquals(apkFile, successEvents.single().file)
       }
-
-      val sameUrl = "https://cdn.example.com/shared.apk?token=1.2"
-      val deferredApk = async { apkDownloader.await(DownloadRequest(sameUrl)) }
-      val deferredCache = async { cacheDownloader.await(DownloadRequest(sameUrl)) }
-
-      val apkFile = deferredApk.await().getOrThrow()
-      val cacheFile = deferredCache.await().getOrThrow()
-      collector.cancelAndJoin()
-
-      assertNotEquals(apkFile.absolutePath, cacheFile.absolutePath)
-      assertEquals(apkFile, apkDownloader.getDownloadFile(sameUrl))
-      assertEquals(cacheFile, cacheDownloader.getDownloadFile(sameUrl))
-
-      val successEvents = apkEvents.filterIsInstance<DownloadInfo.Success>()
-      assertEquals(1, successEvents.size)
-      assertEquals(apkFile, successEvents.single().file)
     }
   }
 
   @Test
-  fun `cancel followed immediately by await does not leak old cancellation to new caller`() = runBlocking {
-    val attemptCounter = AtomicInteger(0)
-    val firstStarted = CompletableDeferred<Unit>()
+  fun `cancel followed immediately by await does not leak old cancellation to new caller`() {
+    runBlocking {
+      val attemptCounter = AtomicInteger(0)
+      val firstStarted = CompletableDeferred<Unit>()
+      val root = tempFolder.newFolder("root")
 
-    val transport = HttpTransport { _, block ->
-      val attempt = attemptCounter.incrementAndGet()
-      if (attempt == 1) {
-        firstStarted.complete(Unit)
-        try {
-          delay(10_000L)
-        } finally {
-          // 模拟旧任务被取消后的慢速收尾
-          Thread.sleep(40L)
+      DownloaderRuntime.create {
+        setDirectory { root }
+        setTransport { _, block ->
+          val attempt = attemptCounter.incrementAndGet()
+          if (attempt == 1) {
+            firstStarted.complete(Unit)
+            try {
+              delay(10_000L)
+            } finally {
+              // 模拟旧任务被取消后的慢速收尾
+              Thread.sleep(40L)
+            }
+          }
+          block(FakeHttpResponse(code = 200, bytes = "attempt-$attempt".toByteArray()))
         }
+      }.use { runtime ->
+        val downloader = runtime.dirname("apk")
+        val url = "https://example.com/update.apk"
+
+        val firstCall = async { downloader.await(DownloadRequest(url)) }
+        firstStarted.await()
+
+        downloader.cancel(url)
+        assertFalse(downloader.hasTask(url))
+
+        val secondResult = downloader.await(DownloadRequest(url))
+        val firstResult = firstCall.await()
+
+        assertTrue(firstResult.exceptionOrNull() is DownloadExceptionCancellation)
+        assertTrue(secondResult.isSuccess)
+        assertEquals("attempt-2", secondResult.getOrThrow().readText())
       }
-      block(FakeHttpResponse(code = 200, bytes = "attempt-$attempt".toByteArray()))
-    }
-
-    DownloaderClient(
-      DownloaderConfig(
-        directory = tempFolder.newFolder("root"),
-        transport = transport,
-      )
-    ).use { client ->
-      val downloader = client.dirname("apk")
-      val url = "https://example.com/update.apk"
-
-      val firstCall = async { downloader.await(DownloadRequest(url)) }
-      firstStarted.await()
-
-      downloader.cancel(url)
-      assertFalse(downloader.hasTask(url))
-
-      val secondResult = downloader.await(DownloadRequest(url))
-      val firstResult = firstCall.await()
-
-      assertTrue(firstResult.exceptionOrNull() is DownloadExceptionCancellation)
-      assertTrue(secondResult.isSuccess)
-      assertEquals("attempt-2", secondResult.getOrThrow().readText())
     }
   }
 
   @Test
-  fun `Initialized always precedes Success even on instant local cache hits`() = runBlocking {
-    val transport = HttpTransport { _, block ->
-      block(FakeHttpResponse(code = 200, bytes = "cached".toByteArray()))
-    }
-
-    DownloaderClient(
-      DownloaderConfig(
-        directory = tempFolder.newFolder("root"),
-        transport = transport,
-      )
-    ).use { client ->
-      val downloader = client.dirname("order")
-      val url = "https://example.com/fast.json"
-      downloader.await(DownloadRequest(url)).getOrThrow()
-
-      // 连续触发 50 次本地缓存瞬时命中，验证事件序列始终严格满足 Initialized -> Success
-      repeat(50) {
-        val eventsDeferred = async(start = CoroutineStart.UNDISPATCHED) {
-          downloader.downloadInfoFlow().take(2).toList()
+  fun `Initialized always precedes Success even on instant local cache hits`() {
+    runBlocking {
+      val root = tempFolder.newFolder("root")
+      DownloaderRuntime.create {
+        setDirectory { root }
+        setTransport { _, block ->
+          block(FakeHttpResponse(code = 200, bytes = "cached".toByteArray()))
         }
+      }.use { runtime ->
+        val downloader = runtime.dirname("order")
+        val url = "https://example.com/fast.json"
         downloader.await(DownloadRequest(url)).getOrThrow()
-        val events = eventsDeferred.await()
 
-        assertEquals(2, events.size)
-        assertTrue(events[0] is DownloadInfo.Initialized)
-        assertTrue(events[1] is DownloadInfo.Success)
+        // 连续触发 50 次本地缓存瞬时命中，验证事件序列始终严格满足 Initialized -> Success
+        repeat(50) {
+          val eventsDeferred = async(start = CoroutineStart.UNDISPATCHED) {
+            downloader.downloadInfoFlow().take(2).toList()
+          }
+          downloader.await(DownloadRequest(url)).getOrThrow()
+          val events = eventsDeferred.await()
+
+          assertEquals(2, events.size)
+          assertTrue(events[0] is DownloadInfo.Initialized)
+          assertTrue(events[1] is DownloadInfo.Success)
+        }
       }
     }
   }
 
   @Test
-  fun `custom HttpTransport automatically inherits Range and If-Range breakpoint resume`() = runBlocking {
-    val fullBytes = "0123456789ABCDEF".toByteArray()
-    val etag = "\"etag-1\""
-    val callIndex = AtomicInteger(0)
+  fun `custom HttpTransport automatically inherits Range and If-Range breakpoint resume`() {
+    runBlocking {
+      val fullBytes = "0123456789ABCDEF".toByteArray()
+      val etag = "\"etag-1\""
+      val callIndex = AtomicInteger(0)
+      val root = tempFolder.newFolder("root")
 
-    val customTransport = HttpTransport { request, block ->
-      if (callIndex.incrementAndGet() == 1) {
-        // 第一次传输写出前 6 个字节后中途断流失败
-        val truncatedStream = object : InputStream() {
-          private var _pos = 0
-          override fun read(): Int {
-            if (_pos >= 6) throw java.io.IOException("Network dropped")
-            return fullBytes[_pos++].toInt() and 0xff
+      DownloaderRuntime.create {
+        setDirectory { root }
+        setTransport { request, block ->
+          if (callIndex.incrementAndGet() == 1) {
+            // 第一次传输写出前 6 个字节后中途断流失败
+            val truncatedStream = object : InputStream() {
+              private var _pos = 0
+              override fun read(): Int {
+                if (_pos >= 6) throw java.io.IOException("Network dropped")
+                return fullBytes[_pos++].toInt() and 0xff
+              }
+            }
+            block(
+              FakeHttpResponse(
+                code = 200,
+                headers = mapOf("ETag" to etag, "Content-Length" to fullBytes.size.toString()),
+                stream = truncatedStream,
+              )
+            )
+          } else {
+            // 第二次应自动收到库内注入的 Range 与 If-Range 请求头并完成 206 续传
+            assertEquals("bytes=6-", request.headers["Range"])
+            assertEquals(etag, request.headers["If-Range"])
+            val remaining = fullBytes.copyOfRange(6, fullBytes.size)
+            block(
+              FakeHttpResponse(
+                code = 206,
+                headers = mapOf("ETag" to etag, "Content-Length" to remaining.size.toString()),
+                bytes = remaining,
+              )
+            )
           }
         }
-        block(
-          FakeHttpResponse(
-            code = 200,
-            headers = mapOf("ETag" to etag, "Content-Length" to fullBytes.size.toString()),
-            stream = truncatedStream,
-          )
+      }.use { runtime ->
+        val downloader = runtime.dirname("custom-transport")
+        val req = DownloadRequest(
+          url = "https://example.com/bundle.pak",
+          preferBreakpoint = true,
         )
-      } else {
-        // 第二次应自动收到库内注入的 Range 与 If-Range 请求头并完成 206 续传
-        assertEquals("bytes=6-", request.headers["Range"])
-        assertEquals(etag, request.headers["If-Range"])
-        val remaining = fullBytes.copyOfRange(6, fullBytes.size)
-        block(
-          FakeHttpResponse(
-            code = 206,
-            headers = mapOf("ETag" to etag, "Content-Length" to remaining.size.toString()),
-            bytes = remaining,
-          )
-        )
+
+        val firstAttempt = downloader.await(req)
+        assertTrue(firstAttempt.isFailure)
+
+        val secondAttempt = downloader.await(req)
+        assertTrue(secondAttempt.isSuccess)
+        assertEquals("0123456789ABCDEF", secondAttempt.getOrThrow().readText())
       }
-    }
-
-    DownloaderClient(
-      DownloaderConfig(
-        directory = tempFolder.newFolder("root"),
-        transport = customTransport,
-      )
-    ).use { client ->
-      val downloader = client.dirname("custom-transport")
-      val req = DownloadRequest(
-        url = "https://example.com/bundle.pak",
-        preferBreakpoint = true,
-      )
-
-      val firstAttempt = downloader.await(req)
-      assertTrue(firstAttempt.isFailure)
-
-      val secondAttempt = downloader.await(req)
-      assertTrue(secondAttempt.isSuccess)
-      assertEquals("0123456789ABCDEF", secondAttempt.getOrThrow().readText())
     }
   }
 
   @Test
-  fun `existing file is reused by default and replaced when overwrite is true`() = runBlocking {
-    val transportCalls = AtomicInteger(0)
-    val transport = HttpTransport { _, block ->
-      val call = transportCalls.incrementAndGet()
-      block(FakeHttpResponse(code = 200, bytes = "version-$call".toByteArray()))
-    }
+  fun `existing file is reused by default and replaced when overwrite is true`() {
+    runBlocking {
+      val transportCalls = AtomicInteger(0)
+      val root = tempFolder.newFolder("root")
 
-    DownloaderClient(
-      DownloaderConfig(
-        directory = tempFolder.newFolder("root"),
-        transport = transport,
-      )
-    ).use { client ->
-      val downloader = client.dirname("files")
-      val url = "https://example.com/config.json"
+      DownloaderRuntime.create {
+        setDirectory { root }
+        setTransport { _, block ->
+          val call = transportCalls.incrementAndGet()
+          block(FakeHttpResponse(code = 200, bytes = "version-$call".toByteArray()))
+        }
+      }.use { runtime ->
+        val downloader = runtime.dirname("files")
+        val url = "https://example.com/config.json"
 
-      val first = downloader.await(DownloadRequest(url)).getOrThrow()
-      assertEquals("version-1", first.readText())
-      assertEquals(1, transportCalls.get())
+        val first = downloader.await(DownloadRequest(url)).getOrThrow()
+        assertEquals("version-1", first.readText())
+        assertEquals(1, transportCalls.get())
 
-      val cached = downloader.await(DownloadRequest(url)).getOrThrow()
-      assertEquals("version-1", cached.readText())
-      assertEquals(1, transportCalls.get())
+        val cached = downloader.await(DownloadRequest(url)).getOrThrow()
+        assertEquals("version-1", cached.readText())
+        assertEquals(1, transportCalls.get())
 
-      val overwritten = downloader.await(DownloadRequest(url = url, overwrite = true)).getOrThrow()
-      assertEquals("version-2", overwritten.readText())
-      assertEquals(2, transportCalls.get())
+        val overwritten = downloader.await(DownloadRequest(url = url, overwrite = true)).getOrThrow()
+        assertEquals("version-2", overwritten.readText())
+        assertEquals(2, transportCalls.get())
+      }
     }
   }
 
   @Test
-  fun `maxConcurrentTasks limits parallelism across multiple dirnames within a client`() = runBlocking {
-    val currentActive = AtomicInteger(0)
-    val maxObserved = AtomicInteger(0)
+  fun `maxConcurrentTasks limits parallelism across multiple dirnames within a runtime`() {
+    runBlocking {
+      val currentActive = AtomicInteger(0)
+      val maxObserved = AtomicInteger(0)
+      val root = tempFolder.newFolder("root")
 
-    val transport = HttpTransport { _, block ->
-      val active = currentActive.incrementAndGet()
-      maxObserved.updateAndGet { prev -> maxOf(prev, active) }
-      try {
-        delay(50L)
-        block(FakeHttpResponse(code = 200, bytes = "ok".toByteArray()))
-      } finally {
-        currentActive.decrementAndGet()
+      DownloaderRuntime.create {
+        setDirectory { root }
+        setMaxConcurrentTasks(2)
+        setTransport { _, block ->
+          val active = currentActive.incrementAndGet()
+          maxObserved.updateAndGet { prev -> maxOf(prev, active) }
+          try {
+            delay(50L)
+            block(FakeHttpResponse(code = 200, bytes = "ok".toByteArray()))
+          } finally {
+            currentActive.decrementAndGet()
+          }
+        }
+      }.use { runtime ->
+        val d1 = runtime.dirname("dir1")
+        val d2 = runtime.dirname("dir2")
+
+        val jobs = (1..6).map { index ->
+          val target = if (index % 2 == 0) d1 else d2
+          async { target.await(DownloadRequest("https://example.com/file-$index.bin")) }
+        }
+        jobs.forEach { assertTrue(it.await().isSuccess) }
+        assertEquals(2, maxObserved.get())
       }
-    }
-
-    DownloaderClient(
-      DownloaderConfig(
-        directory = tempFolder.newFolder("root"),
-        maxConcurrentTasks = 2,
-        transport = transport,
-      )
-    ).use { client ->
-      val d1 = client.dirname("dir1")
-      val d2 = client.dirname("dir2")
-
-      val jobs = (1..6).map { index ->
-        val target = if (index % 2 == 0) d1 else d2
-        async { target.await(DownloadRequest("https://example.com/file-$index.bin")) }
-      }
-      jobs.forEach { assertTrue(it.await().isSuccess) }
-      assertEquals(2, maxObserved.get())
     }
   }
 
   @Test
-  fun `cancelOnCoroutineCancellation controls whether background download survives caller cancellation`() = runBlocking {
-    val started = CompletableDeferred<Unit>()
-    val releaseFinish = CompletableDeferred<Unit>()
+  fun `cancelOnCoroutineCancellation controls whether background download survives caller cancellation`() {
+    runBlocking {
+      val started = CompletableDeferred<Unit>()
+      val releaseFinish = CompletableDeferred<Unit>()
+      val root = tempFolder.newFolder("root")
 
-    val transport = HttpTransport { _, block ->
-      started.complete(Unit)
-      releaseFinish.await()
-      block(FakeHttpResponse(code = 200, bytes = "done".toByteArray()))
-    }
+      DownloaderRuntime.create {
+        setDirectory { root }
+        setTransport { _, block ->
+          started.complete(Unit)
+          releaseFinish.await()
+          block(FakeHttpResponse(code = 200, bytes = "done".toByteArray()))
+        }
+      }.use { runtime ->
+        val downloader = runtime.dirname("bg")
+        val url = "https://example.com/movie.mp4"
 
-    DownloaderClient(
-      DownloaderConfig(
-        directory = tempFolder.newFolder("root"),
-        transport = transport,
-      )
-    ).use { client ->
-      val downloader = client.dirname("bg")
-      val url = "https://example.com/movie.mp4"
+        val callerJob = launch {
+          downloader.await(DownloadRequest(url), cancelOnCoroutineCancellation = false)
+        }
+        started.await()
+        callerJob.cancelAndJoin()
 
-      val callerJob = launch {
-        downloader.await(DownloadRequest(url), cancelOnCoroutineCancellation = false)
+        assertTrue(downloader.hasTask(url))
+        releaseFinish.complete(Unit)
+        val joinedFile = downloader.await(DownloadRequest(url)).getOrThrow()
+        assertEquals("done", joinedFile.readText())
       }
-      started.await()
-      callerJob.cancelAndJoin()
+    }
+  }
 
-      assertTrue(downloader.hasTask(url))
-      releaseFinish.complete(Unit)
-      val joinedFile = downloader.await(DownloadRequest(url)).getOrThrow()
-      assertEquals("done", joinedFile.readText())
+  @Test
+  fun `custom HttpTransport rejects illegal urls uniformly and distinguishes empty vs illegal localized text`() {
+    runBlocking {
+      val transportCalled = AtomicInteger(0)
+      val dirCalled = AtomicInteger(0)
+      val root = tempFolder.newFolder("root")
+
+      DownloaderRuntime.create {
+        setDirectory {
+          dirCalled.incrementAndGet()
+          root
+        }
+        setTransport { _, block ->
+          transportCalled.incrementAndGet()
+          block(FakeHttpResponse(code = 200, bytes = "unexpected".toByteArray()))
+        }
+      }.use { runtime ->
+        val downloader = runtime.dirname("validation")
+
+        val blankFailure = downloader.await(DownloadRequest("   ")).exceptionOrNull()
+        assertTrue(blankFailure is DownloadExceptionIllegalUrl)
+        assertEquals(R.string.lib_downloader_exception_empty_url, (blankFailure as DownloadExceptionIllegalUrl).messageResId)
+
+        val missingSchemeFailure = downloader.await(DownloadRequest("cdn.example.com/app.apk")).exceptionOrNull()
+        assertTrue(missingSchemeFailure is DownloadExceptionIllegalUrl)
+        assertEquals(R.string.lib_downloader_exception_illegal_url, (missingSchemeFailure as DownloadExceptionIllegalUrl).messageResId)
+
+        val unsupportedProtocolFailure = downloader.await(DownloadRequest("ftp://example.com/app.apk")).exceptionOrNull()
+        assertTrue(unsupportedProtocolFailure is DownloadExceptionIllegalUrl)
+        assertEquals(R.string.lib_downloader_exception_illegal_url, (unsupportedProtocolFailure as DownloadExceptionIllegalUrl).messageResId)
+
+        assertEquals(0, transportCalled.get())
+        assertEquals(0, dirCalled.get())
+      }
     }
   }
 }

@@ -14,6 +14,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -21,7 +22,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.BufferedReader
-import java.io.File
+import java.io.Closeable
 import java.io.InputStreamReader
 import java.io.OutputStream
 import java.net.InetAddress
@@ -48,184 +49,269 @@ class HttpUrlTransportAndTransferTest {
   }
 
   @Test
-  fun `breakpoint resumes with 206 when If-Range ETag matches`() = runBlocking {
-    val fullPayload = "0123456789ABCDEF".toByteArray()
-    val etag = "\"v1\""
+  fun `breakpoint resumes with 206 when If-Range ETag matches`() {
+    runBlocking {
+      val fullPayload = "0123456789ABCDEF".toByteArray()
+      val etag = "\"v1\""
 
-    _server.handle { request, out ->
-      if (request.headers["range"] == "bytes=6-" && request.headers["if-range"] == etag) {
-        val slice = fullPayload.copyOfRange(6, fullPayload.size)
-        writeHttpResponse(
-          out = out,
-          status = "206 Partial Content",
-          headers = mapOf("ETag" to etag, "Content-Length" to slice.size.toString()),
-          body = slice,
-        )
-      } else {
-        writeHttpResponse(out = out, status = "500 Internal Server Error")
-      }
-    }
-
-    val ws = newWorkspace("bp").apply {
-      tempFile.writeBytes(fullPayload.copyOfRange(0, 6))
-      etagFile.writeText(etag)
-    }
-
-    _runner.transfer(newParams(path = "/file.bin", workspace = ws, preferBreakpoint = true))
-    assertArrayEquals(fullPayload, ws.tempFile.readBytes())
-  }
-
-  @Test
-  fun `breakpoint overwrites from scratch when remote file changed and server returns 200`() = runBlocking {
-    val newPayload = "NEW_VERSION_PAYLOAD".toByteArray()
-    val newEtag = "\"v2\""
-
-    _server.handle { _, out ->
-      writeHttpResponse(
-        out = out,
-        status = "200 OK",
-        headers = mapOf("ETag" to newEtag, "Content-Length" to newPayload.size.toString()),
-        body = newPayload,
-      )
-    }
-
-    val ws = newWorkspace("bp-changed").apply {
-      tempFile.writeText("OLD_PARTIAL")
-      etagFile.writeText("\"v1\"")
-    }
-
-    _runner.transfer(newParams(path = "/updated.bin", workspace = ws, preferBreakpoint = true))
-    assertArrayEquals(newPayload, ws.tempFile.readBytes())
-    assertEquals(newEtag, ws.etagFile.readText())
-  }
-
-  @Test
-  fun `416 range not satisfiable automatically falls back to full 200 download`() = runBlocking {
-    val payload = "FRESH_DATA".toByteArray()
-    _server.handle { request, out ->
-      if (request.headers.containsKey("range")) {
-        writeHttpResponse(out = out, status = "416 Range Not Satisfiable")
-      } else {
-        writeHttpResponse(
-          out = out,
-          status = "200 OK",
-          headers = mapOf("Content-Length" to payload.size.toString()),
-          body = payload,
-        )
-      }
-    }
-
-    val ws = newWorkspace("416").apply {
-      tempFile.writeText("TOO_LONG_STALE_TEMP_FILE")
-      etagFile.writeText("\"old\"")
-    }
-
-    _runner.transfer(newParams(path = "/fallback.bin", workspace = ws, preferBreakpoint = true))
-    assertArrayEquals(payload, ws.tempFile.readBytes())
-  }
-
-  @Test
-  fun `follows 302 redirect and downloads target payload`() = runBlocking {
-    val payload = "REDIRECTED_OK".toByteArray()
-    _server.handle { request, out ->
-      if (request.path == "/start") {
-        writeHttpResponse(
-          out = out,
-          status = "302 Found",
-          headers = mapOf("Location" to "http://127.0.0.1:${_server.port}/final"),
-        )
-      } else {
-        writeHttpResponse(
-          out = out,
-          status = "200 OK",
-          headers = mapOf("Content-Length" to payload.size.toString()),
-          body = payload,
-        )
-      }
-    }
-
-    val ws = newWorkspace("redirect")
-    _runner.transfer(newParams(path = "/start", workspace = ws))
-    assertArrayEquals(payload, ws.tempFile.readBytes())
-  }
-
-  @Test
-  fun `non-200 status throws DownloadExceptionHttpResponseCode`() = runBlocking {
-    _server.handle { _, out ->
-      writeHttpResponse(out = out, status = "404 Not Found")
-    }
-
-    val ws = newWorkspace("404")
-    try {
-      _runner.transfer(newParams(path = "/missing", workspace = ws))
-      fail("Expected DownloadExceptionHttpResponseCode")
-    } catch (e: DownloadExceptionHttpResponseCode) {
-      assertEquals(404, e.code)
-    }
-  }
-
-  @Test
-  fun `coroutine cancellation aborts streaming download well before completion`() = runBlocking {
-    val firstChunkReceived = CompletableDeferred<Unit>()
-    _server.handle { _, out ->
-      val headerText = "HTTP/1.1 200 OK\r\nContent-Length: 102400\r\nConnection: close\r\n\r\n"
-      out.write(headerText.toByteArray())
-      val chunk = ByteArray(1024)
-      try {
-        repeat(100) {
-          out.write(chunk)
-          out.flush()
-          Thread.sleep(50L)
+      _server.handle { request, out ->
+        if (request.headers["range"] == "bytes=6-" && request.headers["if-range"] == etag) {
+          val slice = fullPayload.copyOfRange(6, fullPayload.size)
+          writeHttpResponse(
+            out = out,
+            status = "206 Partial Content",
+            headers = mapOf("ETag" to etag, "Content-Length" to slice.size.toString()),
+            body = slice,
+          )
+        } else {
+          writeHttpResponse(out = out, status = "500 Internal Server Error")
         }
-      } catch (_: Exception) {
       }
-    }
 
-    val ws = newWorkspace("cancel")
-    val job = launch(Dispatchers.IO) {
-      _runner.transfer(
-        HttpTransferRunner.Params(
-          url = "http://127.0.0.1:${_server.port}/slow",
-          headers = emptyMap(),
-          workspace = ws,
-          preferBreakpoint = false,
-          connectTimeout = 10.seconds,
-          readTimeout = 10.seconds,
-          onProgress = { _, current ->
-            if (current > 0L) {
-              firstChunkReceived.complete(Unit)
-            }
-          },
-        )
-      )
-    }
+      val ws = newWorkspace("bp").apply {
+        tempFile.writeBytes(fullPayload.copyOfRange(0, 6))
+        etagFile.writeText(etag)
+      }
 
-    firstChunkReceived.await()
-    withTimeout(2_000L) {
-      job.cancel()
-      job.join()
+      _runner.transfer(newParams(path = "/file.bin", workspace = ws, preferBreakpoint = true))
+      assertArrayEquals(fullPayload, ws.tempFile.readBytes())
     }
-    assertTrue(job.isCancelled)
   }
 
   @Test
-  fun `truncated response throws DownloadExceptionHttp instead of saving partial file as complete`() = runBlocking {
-    _server.handle { _, out ->
-      writeHttpResponse(
-        out = out,
-        status = "200 OK",
-        headers = mapOf("Content-Length" to "1000"),
-        body = ByteArray(10),
-      )
-    }
+  fun `breakpoint overwrites from scratch when remote file changed and server returns 200`() {
+    runBlocking {
+      val newPayload = "NEW_VERSION_PAYLOAD".toByteArray()
+      val newEtag = "\"v2\""
 
-    val ws = newWorkspace("truncated")
-    try {
-      _runner.transfer(newParams(path = "/truncated", workspace = ws))
-      fail("Expected DownloadExceptionHttp")
-    } catch (_: DownloadExceptionHttp) {
-    } catch (e: CancellationException) {
-      throw e
+      _server.handle { _, out ->
+        writeHttpResponse(
+          out = out,
+          status = "200 OK",
+          headers = mapOf("ETag" to newEtag, "Content-Length" to newPayload.size.toString()),
+          body = newPayload,
+        )
+      }
+
+      val ws = newWorkspace("bp-changed").apply {
+        tempFile.writeText("OLD_PARTIAL")
+        etagFile.writeText("\"v1\"")
+      }
+
+      _runner.transfer(newParams(path = "/updated.bin", workspace = ws, preferBreakpoint = true))
+      assertArrayEquals(newPayload, ws.tempFile.readBytes())
+      assertEquals(newEtag, ws.etagFile.readText())
+    }
+  }
+
+  @Test
+  fun `416 range not satisfiable automatically falls back to full 200 download`() {
+    runBlocking {
+      val payload = "FRESH_DATA".toByteArray()
+      _server.handle { request, out ->
+        if (request.headers.containsKey("range")) {
+          writeHttpResponse(out = out, status = "416 Range Not Satisfiable")
+        } else {
+          writeHttpResponse(
+            out = out,
+            status = "200 OK",
+            headers = mapOf("Content-Length" to payload.size.toString()),
+            body = payload,
+          )
+        }
+      }
+
+      val ws = newWorkspace("416").apply {
+        tempFile.writeText("TOO_LONG_STALE_TEMP_FILE")
+        etagFile.writeText("\"old\"")
+      }
+
+      _runner.transfer(newParams(path = "/fallback.bin", workspace = ws, preferBreakpoint = true))
+      assertArrayEquals(payload, ws.tempFile.readBytes())
+    }
+  }
+
+  @Test
+  fun `follows 302 redirect and downloads target payload`() {
+    runBlocking {
+      val payload = "REDIRECTED_OK".toByteArray()
+      _server.handle { request, out ->
+        if (request.path == "/start") {
+          writeHttpResponse(
+            out = out,
+            status = "302 Found",
+            headers = mapOf("Location" to "http://127.0.0.1:${_server.port}/final"),
+          )
+        } else {
+          writeHttpResponse(
+            out = out,
+            status = "200 OK",
+            headers = mapOf("Content-Length" to payload.size.toString()),
+            body = payload,
+          )
+        }
+      }
+
+      val ws = newWorkspace("redirect")
+      _runner.transfer(newParams(path = "/start", workspace = ws))
+      assertArrayEquals(payload, ws.tempFile.readBytes())
+    }
+  }
+
+  @Test
+  fun `same-origin redirect keeps auth headers while cross-origin redirect strips sensitive headers`() {
+    runBlocking {
+      val payload = "SIGNED_CDN_PAYLOAD".toByteArray()
+      var sameOriginAuth: String? = null
+      var crossOriginAuth: String? = "UNSET"
+      var crossOriginCookie: String? = "UNSET"
+      var crossOriginCustomHeader: String? = null
+
+      MiniHttpServer().use { cdnServer ->
+        cdnServer.handle { request, out ->
+          crossOriginAuth = request.headers["authorization"]
+          crossOriginCookie = request.headers["cookie"]
+          crossOriginCustomHeader = request.headers["x-trace-id"]
+          writeHttpResponse(
+            out = out,
+            status = "200 OK",
+            headers = mapOf("Content-Length" to payload.size.toString()),
+            body = payload,
+          )
+        }
+
+        _server.handle { request, out ->
+          when (request.path) {
+            "/step1" -> {
+              writeHttpResponse(
+                out = out,
+                status = "302 Found",
+                headers = mapOf("Location" to "http://127.0.0.1:${_server.port}/step2"),
+              )
+            }
+            "/step2" -> {
+              sameOriginAuth = request.headers["authorization"]
+              writeHttpResponse(
+                out = out,
+                status = "302 Found",
+                headers = mapOf("Location" to "http://127.0.0.1:${cdnServer.port}/file.bin"),
+              )
+            }
+            else -> {
+              writeHttpResponse(out = out, status = "404 Not Found")
+            }
+          }
+        }
+
+        val ws = newWorkspace("cross-origin-redirect")
+        _runner.transfer(
+          HttpTransferRunner.Params(
+            url = "http://127.0.0.1:${_server.port}/step1",
+            headers = mapOf(
+              "Authorization" to "Bearer secret-token",
+              "Cookie" to "sid=123",
+              "X-Trace-Id" to "trace-99",
+            ),
+            workspace = ws,
+            preferBreakpoint = false,
+            connectTimeout = 5.seconds,
+            readTimeout = 5.seconds,
+            onProgress = { _, _ -> },
+          )
+        )
+
+        assertArrayEquals(payload, ws.tempFile.readBytes())
+        assertEquals("Bearer secret-token", sameOriginAuth)
+        assertNull(crossOriginAuth)
+        assertNull(crossOriginCookie)
+        assertEquals("trace-99", crossOriginCustomHeader)
+      }
+    }
+  }
+
+  @Test
+  fun `non-200 status throws DownloadExceptionHttpResponseCode`() {
+    runBlocking {
+      _server.handle { _, out ->
+        writeHttpResponse(out = out, status = "404 Not Found")
+      }
+
+      val ws = newWorkspace("404")
+      try {
+        _runner.transfer(newParams(path = "/missing", workspace = ws))
+        fail("Expected DownloadExceptionHttpResponseCode")
+      } catch (e: DownloadExceptionHttpResponseCode) {
+        assertEquals(404, e.code)
+      }
+    }
+  }
+
+  @Test
+  fun `coroutine cancellation aborts streaming download well before completion`() {
+    runBlocking {
+      val firstChunkReceived = CompletableDeferred<Unit>()
+      _server.handle { _, out ->
+        val headerText = "HTTP/1.1 200 OK\r\nContent-Length: 102400\r\nConnection: close\r\n\r\n"
+        out.write(headerText.toByteArray())
+        val chunk = ByteArray(1024)
+        try {
+          repeat(100) {
+            out.write(chunk)
+            out.flush()
+            Thread.sleep(50L)
+          }
+        } catch (_: Exception) {
+        }
+      }
+
+      val ws = newWorkspace("cancel")
+      val job = launch(Dispatchers.IO) {
+        _runner.transfer(
+          HttpTransferRunner.Params(
+            url = "http://127.0.0.1:${_server.port}/slow",
+            headers = emptyMap(),
+            workspace = ws,
+            preferBreakpoint = false,
+            connectTimeout = 10.seconds,
+            readTimeout = 10.seconds,
+            onProgress = { _, current ->
+              if (current > 0L) {
+                firstChunkReceived.complete(Unit)
+              }
+            },
+          )
+        )
+      }
+
+      firstChunkReceived.await()
+      withTimeout(2_000L) {
+        job.cancel()
+        job.join()
+      }
+      assertTrue(job.isCancelled)
+    }
+  }
+
+  @Test
+  fun `truncated response throws DownloadExceptionHttp instead of saving partial file as complete`() {
+    runBlocking {
+      _server.handle { _, out ->
+        writeHttpResponse(
+          out = out,
+          status = "200 OK",
+          headers = mapOf("Content-Length" to "1000"),
+          body = ByteArray(10),
+        )
+      }
+
+      val ws = newWorkspace("truncated")
+      try {
+        _runner.transfer(newParams(path = "/truncated", workspace = ws))
+        fail("Expected DownloadExceptionHttp")
+      } catch (_: DownloadExceptionHttp) {
+      } catch (e: CancellationException) {
+        throw e
+      }
     }
   }
 
@@ -260,7 +346,7 @@ private class MiniHttpRequest(
   val headers: Map<String, String>,
 )
 
-private class MiniHttpServer {
+private class MiniHttpServer : Closeable {
   private val _serverSocket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
   private val _executor = Executors.newCachedThreadPool()
 
@@ -273,7 +359,7 @@ private class MiniHttpServer {
     _handler = handler
   }
 
-  fun close() {
+  override fun close() {
     runCatching { _serverSocket.close() }
     _executor.shutdownNow()
   }

@@ -11,6 +11,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
+import java.util.TreeMap
 import kotlin.time.Duration
 
 private const val HTTP_RANGE_NOT_SATISFIABLE = 416
@@ -39,6 +40,7 @@ internal class HttpTransferRunner(
   }
 
   private suspend fun executeTransfer(params: Params) {
+    parseHttpUrl(params.url)
     val tempFile = params.workspace.tempFile
     val etagFile = params.workspace.etagFile
     val existingBytes = if (params.preferBreakpoint && tempFile.isFile) tempFile.length() else 0L
@@ -99,7 +101,7 @@ private fun buildTransportRequest(
   rangeStart: Long,
   ifRange: String?,
 ): HttpTransport.Request {
-  val mergedHeaders = LinkedHashMap<String, String>(params.headers.size + 3)
+  val mergedHeaders = TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER)
   mergedHeaders["Accept-Encoding"] = "identity"
   mergedHeaders.putAll(params.headers)
   if (rangeStart > 0L) {

@@ -230,7 +230,7 @@ internal class TaskCoordinator(
   }
 
   private fun rejectBlankUrl(url: String): DownloadExceptionIllegalUrl {
-    val exception = DownloadExceptionIllegalUrl("url is blank")
+    val exception = DownloadExceptionIllegalUrl.emptyUrl()
     logger.log(dirname) { "reject blank url" }
     eventHub.emit(DownloadInfo.Error(url = url, exception = exception))
     return exception

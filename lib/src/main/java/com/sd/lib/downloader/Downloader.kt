@@ -1,9 +1,11 @@
 package com.sd.lib.downloader
 
+import android.content.Context
+import com.sd.lib.downloader.internal.DownloaderRegistry
 import kotlinx.coroutines.flow.Flow
 import java.io.File
 
-/** 按子目录隔离的下载器门面，所有任务状态、文件存储与状态流均限定在当前 [dirname] 作用域内 */
+/** 按子目录隔离的下载器门面，使用前需先调用 [Downloader.init] 完成全局初始化 */
 interface Downloader {
   /** 当前下载器对应的子目录名称 */
   val dirname: String
@@ -49,6 +51,19 @@ interface Downloader {
   fun <T> downloadDir(block: DownloadDirScope.() -> T): T
 
   companion object {
+    /**
+     * 初始化下载器，[initBlock] 中不能调用 [Downloader] 的任何方法（包括嵌套调用 [init]）。
+     *
+     * 初始化期间其他线程调用 [Downloader.dirname] 会等待初始化完成，因此 [initBlock] 内不能等待这些线程，否则会死锁。
+     * @return true 表示首次初始化成功，false 表示已经初始化过
+     */
+    fun init(
+      context: Context,
+      initBlock: DownloaderInitScope.() -> Unit = {},
+    ): Boolean {
+      return DownloaderRegistry.init(context = context, initBlock = initBlock)
+    }
+
     /** 获取子目录名称为 [name] 的下载器实例，[name] 为空时默认使用 "default" */
     fun dirname(name: String = "default"): Downloader {
       return DownloaderRegistry.get().dirname(name)
