@@ -180,6 +180,54 @@ class HttpUrlTransportAndTransferTest {
   }
 
   @Test
+  fun `206 falls back to full 200 download if temp file was evicted during request`() {
+    runBlocking {
+      val fullPayload = "ABCDEFGHIJ".toByteArray()
+      val etag = "\"v1\""
+      val observedRanges = ArrayList<String?>()
+      val ws = newWorkspace("evicted-during-range").apply {
+        tempFile.writeBytes(fullPayload.copyOfRange(0, 6))
+        etagFile.writeText(etag)
+      }
+
+      _server.handle { request, out ->
+        val range = request.headers["range"]
+        observedRanges.add(range)
+        if (range == "bytes=6-") {
+          // 模拟 Range 请求发出后、响应落盘前缓存目录临时文件被系统或外部清理
+          ws.tempFile.delete()
+          val slice = fullPayload.copyOfRange(6, fullPayload.size)
+          writeHttpResponse(
+            out = out,
+            status = "206 Partial Content",
+            headers = mapOf(
+              "ETag" to etag,
+              "Content-Range" to "bytes 6-${fullPayload.lastIndex}/${fullPayload.size}",
+              "Content-Length" to slice.size.toString(),
+            ),
+            body = slice,
+          )
+        } else {
+          writeHttpResponse(
+            out = out,
+            status = "200 OK",
+            headers = mapOf(
+              "ETag" to etag,
+              "Content-Length" to fullPayload.size.toString(),
+            ),
+            body = fullPayload,
+          )
+        }
+      }
+
+      _runner.transfer(newParams("/evicted.bin", ws, true))
+      assertEquals(listOf<String?>("bytes=6-", null), observedRanges)
+      assertArrayEquals(fullPayload, ws.tempFile.readBytes())
+      assertEquals(etag, ws.etagFile.readText())
+    }
+  }
+
+  @Test
   fun `206 with missing, weak, or mismatched ETag falls back to full 200 download instead of splicing`() {
     runBlocking {
       val newPayload = "BBBB2222".toByteArray()

@@ -139,7 +139,7 @@ private suspend fun writeFullBody(
   }
 }
 
-/** 从断点偏移处追加写入覆盖至末尾的增量响应流，ETag 变更或响应仅为前缀子区间时返回 false 由调用方回退全量下载 */
+/** 从断点偏移处追加写入覆盖至末尾的增量响应流，临时文件长度变更、ETag 变更或响应仅为前缀子区间时返回 false 由调用方回退全量下载 */
 private suspend fun writePartialBody(
   params: HttpTransferRunner.Params,
   response: HttpTransport.Response,
@@ -150,6 +150,9 @@ private suspend fun writePartialBody(
   val totalLength = existingBytes + partLength
   response.body.use { input ->
     runFileIo { RandomAccessFile(params.workspace.tempFile, "rw") }.use { output ->
+      if (runFileIo { output.length() } != existingBytes) {
+        return false
+      }
       runFileIo { output.seek(existingBytes) }
       val copied = input.copyStreamTo(
         writeChunk = { buffer, count ->
