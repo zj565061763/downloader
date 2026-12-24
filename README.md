@@ -21,6 +21,10 @@ implementation("com.github.zj565061763:downloader:$version")
 implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:$coroutines_version")
 ```
 
+# 关于
+
+变更记录请看 [CHANGELOG.md](CHANGELOG.md)
+
 # 初始化
 
 ```kotlin
