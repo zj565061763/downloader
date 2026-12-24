@@ -613,6 +613,11 @@ class DownloaderArchitectureTest {
         val result = downloader.await(DownloadRequest(url = url, preferBreakpoint = false))
 
         assertTrue(result.exceptionOrNull() is DownloadExceptionCancellation)
+        withTimeout(2_000L) {
+          while (!root.resolve("cancel-before-commit").list().isNullOrEmpty()) {
+            delay(10L)
+          }
+        }
         assertTrue(root.resolve("cancel-before-commit").list().isNullOrEmpty())
       }
     }

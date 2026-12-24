@@ -100,8 +100,8 @@ private fun buildTransportRequest(
   ifRange: String?,
 ): HttpTransport.Request {
   val mergedHeaders = TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER)
-  mergedHeaders["Accept-Encoding"] = "identity"
   mergedHeaders.putAll(params.headers)
+  mergedHeaders["Accept-Encoding"] = "identity"
   if (rangeStart > 0L && ifRange != null) {
     mergedHeaders["Range"] = "bytes=$rangeStart-"
     mergedHeaders["If-Range"] = ifRange

@@ -51,6 +51,9 @@
 - **同子目录同 `url` 活跃任务直接复用**：单个 `dirname` 内 `url` 为活跃任务唯一主键，同一 `url` 正在下载时后续 `submit`/`await` 直接复用进行中的任务与结果（忽略后发请求的 `fileName`、`headers` 等参数差异），不额外报错以免污染进行中任务的 `url` 状态流或引入冗余冲突状态。
 - **同名子目录冲突仅在落盘时拦截**：下载子目录由库专属管理且不创建子目录，目标文件名与已有子目录重名仅在 `commitWorkspace` 原子重命名阶段拒绝并返回 `DownloadExceptionRenameFile`，不在 `prepareWorkspace` 预先增加额外磁盘检查分支。
 - **`deleteTempFiles` 按任务粒度计数且对外隐藏内部收尾细节**：返回值统计本次立即删除与已登记待流关闭后自动删除的主临时文件数（`.etag.temp` 伴随文件不单独计数），公开 KDoc 与 `README.md` 保持简洁，不向使用者暴露内部伴随文件与异步延迟清理细节。
+- **`dirname` 保持原始大小写不做归一化或磁盘探测**：`Downloader.dirname` 按调用方传入的名称原样区分实例（仅做 `trim` 与合法单层名称校验），不强制转换大小写以免破坏 Android 大小写敏感目录（如 `filesDir`）下的历史文件路径兼容性，亦不在 `dirname` 阶段访问磁盘探测大小写不敏感冲突以严守冷启动零 I/O 约束。
+- **强制请求 `Accept-Encoding: identity` 但不拦截响应 `Content-Encoding`**：请求头统一强制覆盖为 `Accept-Encoding: identity` 以避免动态传输压缩破坏原始字节流与 `Range` 偏移，但响应侧不拒绝携带 `Content-Encoding` 的响应，避免误伤对象存储（如 OSS/S3）配置了静态 `Content-Encoding` 元数据的文件原样下载。
+- **`cancel`/`cancelAll` 锁外发送取消事件不引入每 URL 事件排队锁**：`cancel` 与 `cancelAll` 在锁内移除活跃任务后于锁外依次发送 `Cancelled` 事件，严守锁内不触发外部事件分发的原则，不为 `cancelAll` 未返回期间并发抢发整批 `submit` 的苛刻时序引入额外同步锁或排队状态。
 
 ## 测试覆盖对照
 
@@ -60,4 +63,4 @@
 | `UrlFileNamerTest` | 带查询参数/锚点的 URL 扩展名提取、无后缀 REST 接口、域名根路径、末尾 `/` 目录路径、保留 `.temp` 后缀过滤、中文路径解析、非 ASCII 扩展名过滤，以及自定义 `fileName` 合法解析与非法名称拦截 |
 | `DownloadStoreTest` | 工作区原子覆盖/不覆盖提交与缺失保旧及伴随文件清理、目录与文件同名冲突保护、`deleteTempFiles` 跳过活跃任务键与 `.temp` 子目录、`listDownloadFiles` 已完成文件枚举与临时文件/子目录过滤、带谓词 `deleteDownloadFiles` 与 `deleteDownloadFilesExcept`、`takeFile` 移动文件、跨挂载点临时文件原子替换及失败保旧与非法后缀/路径穿越拦截 |
 | `DownloaderArchitectureTest` | 跨 `dirname` 同 URL 隔离、取消后立即 `await` 重下不串旧取消结果、取消后立即 `deleteTempFiles` 收尾清理断点临时文件、传输刚结束提交前取消自动清理非断点临时文件、并发取消下 `Progress` 不晚于 `Cancelled` 与缓存瞬时命中下 `Initialized -> Success` 保序、`downloadInfoFlowOf` 进行中快照补发与 URL 过滤、落盘提交失败异常收敛与槽位清理、自定义 `HttpTransport` 自动继承 `Range`/`If-Range` 断点续传与统一非法 URL 拦截、自定义 `fileName` 直接落盘与跨 URL 缓存复用及并发同名不覆盖、非法自定义 `fileName` 零 I/O 统一拦截、`DownloadException.getDesc` 免混淆可读输出、`overwrite` 覆盖策略、跨目录并发上限、已取消协程调用 `await` 零副作用快速失败与调用协程取消解耦 |
-| `HttpUrlTransportAndTransferTest` | `206` 断点续传、`Content-Range` 校验及合法子区间回退全量下载、仅使用强 `ETag` 续传并忽略弱 `ETag`/`Last-Modified` 防版本拼接、远端 `ETag` 变更 `200` 全量重写及截断前异常保旧 `ETag`、`416` 自动回退、同源/跨域 `302` 重定向鉴权头处理、非 `2xx` 状态码异常与消息包含状态码、本地文件写入异常与 `DownloadExceptionHttp` 区分、流式传输协程取消与响应提前断流完整性校验 |
+| `HttpUrlTransportAndTransferTest` | `206` 断点续传、`Content-Range` 校验及合法子区间回退全量下载、仅使用强 `ETag` 续传并忽略弱 `ETag`/`Last-Modified` 防版本拼接、远端 `ETag` 变更 `200` 全量重写及截断前异常保旧 `ETag`、`416` 自动回退、同源/跨域 `302` 重定向鉴权头处理与强制 `Accept-Encoding: identity` 保护、非 `2xx` 状态码异常与消息包含状态码、本地文件写入异常与 `DownloadExceptionHttp` 区分、流式传输协程取消与响应提前断流完整性校验 |

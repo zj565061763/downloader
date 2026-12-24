@@ -360,12 +360,14 @@ class HttpUrlTransportAndTransferTest {
       var crossOriginAuth: String? = "UNSET"
       var crossOriginCookie: String? = "UNSET"
       var crossOriginCustomHeader: String? = null
+      var observedAcceptEncoding: String? = null
 
       MiniHttpServer().use { cdnServer ->
         cdnServer.handle { request, out ->
           crossOriginAuth = request.headers["authorization"]
           crossOriginCookie = request.headers["cookie"]
           crossOriginCustomHeader = request.headers["x-trace-id"]
+          observedAcceptEncoding = request.headers["accept-encoding"]
           writeHttpResponse(
             out = out,
             status = "200 OK",
@@ -405,6 +407,7 @@ class HttpUrlTransportAndTransferTest {
               "Authorization" to "Bearer secret-token",
               "Cookie" to "sid=123",
               "X-Trace-Id" to "trace-99",
+              "Accept-Encoding" to "gzip",
             ),
             workspace = ws,
             preferBreakpoint = false,
@@ -419,6 +422,7 @@ class HttpUrlTransportAndTransferTest {
         assertNull(crossOriginAuth)
         assertNull(crossOriginCookie)
         assertEquals("trace-99", crossOriginCustomHeader)
+        assertEquals("identity", observedAcceptEncoding)
       }
     }
   }

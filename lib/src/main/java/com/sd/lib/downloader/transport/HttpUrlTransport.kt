@@ -85,12 +85,12 @@ private suspend fun openConnectionWithRedirects(
       instanceFollowRedirects = false
       connectTimeout = request.connectTimeout.toTimeoutMillisInt()
       readTimeout = request.readTimeout.toTimeoutMillisInt()
-      setRequestProperty("Accept-Encoding", "identity")
       for ((name, value) in request.headers) {
         if (preserveSensitiveHeaders || !isSensitiveRedirectHeader(name)) {
           setRequestProperty(name, value)
         }
       }
+      setRequestProperty("Accept-Encoding", "identity")
     }
     disconnectAsync(activeConnection.getAndSet(connection))
 
