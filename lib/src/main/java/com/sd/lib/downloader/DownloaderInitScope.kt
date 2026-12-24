@@ -14,7 +14,7 @@ interface DownloaderInitScope {
   fun setDebug(debug: Boolean)
 
   /**
-   * 设置获取下载根目录的方法，在后台线程首次访问存储时惰性调用。
+   * 设置获取下载根目录的方法，首次访问下载目录时惰性调用（[Downloader.init] 与 [Downloader.dirname] 期间不调用）。
    *
    * 默认为应用外部存储 `getExternalFilesDir(null)`（不可用时回退 `filesDir`）下的 `sd.lib.downloader` 目录并按进程隔离。
    * 返回非 null 后本进程一直缓存使用该目录；返回 null 或抛异常时不缓存，下次访问时重新获取。

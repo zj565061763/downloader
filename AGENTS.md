@@ -25,7 +25,7 @@
 
 ## 核心实现约束
 
-- **冷启动零主线程磁盘 I/O**：`Downloader.init` 与 `Downloader.dirname` 仅保存目录获取闭包，禁止在初始化时同步调用 `getExternalFilesDir`、`filesDir` 或读取进程名；所有路径解析推迟到后台线程首次访问 `DownloadStore` 时由 `RootDirectoryProvider` 惰性求值，返回非 `null` 后缓存，返回 `null` 或抛异常时不缓存以便下次重试。
+- **冷启动零主线程磁盘 I/O**：`Downloader.init` 与 `Downloader.dirname` 仅保存目录获取闭包，禁止在初始化时同步调用 `getExternalFilesDir`、`filesDir` 或读取进程名；所有路径解析推迟到首次访问 `DownloadStore` 时由 `RootDirectoryProvider` 惰性求值（下载任务在 `Dispatchers.IO` 触发，同步文件查询或管理方法在调用线程触发），返回非 `null` 后缓存，返回 `null` 或抛异常时不缓存以便下次重试。
 - **多进程目录隔离规范**：进程名获取在系统服务异常或为空时回退读取 `/proc/self/cmdline`；进程名中的 `:` 必须替换为 `-`（避免与合法含 `_` 的进程名冲突），含 `/`、`\` 或为 `.`、`..` 时按未获取到进程名处理。
 - **初始化原子性**：`Downloader.init` 在锁内执行 `initBlock`，`initBlock` 抛异常时必须保持未初始化状态，不残留半初始化数据；首次成功后重复调用返回 `false`。
 - **子目录隔离**：每个 `dirname` 拥有独立的 `DirectoryDownloader`、`DownloadStore`、`TaskCoordinator` 与 `DownloadEventHub`，同一 `DownloaderRuntime` 下的各子目录仅共享协程作用域与 `Semaphore` 总并发上限。
@@ -48,6 +48,8 @@
 - **断点续传不绑定重定向最终 URL**：断点校验仅依赖入口 URL 对应的强 `ETag`，不记录或比对重定向后的最终响应 URL，避免破坏 CDN 动态节点调度与临时预签名刷新场景下的正常续传，同时保持公开 `HttpTransport` 接口纯粹。
 - **`fd.sync()` 尽力刷盘**：真实写入错误已由 `write`/`flush`/`close` 同步捕获并终止提交，而部分 Android 外部存储 FUSE 或定制挂载层不支持 `fsync` 会抛出 `SyncFailedException`，因此 `output.fd.sync()` 统一用 `runCatching` 包裹做尽力刷盘，不作为提交硬条件。
 - **`takeFile` 拷贝回退尽力删源文件**：`copyAndReplaceAtomically` 在目标文件原子替换成功后即返回目标 `File`，后续 `source.delete()` 仅做尽力清理，不因源目录不可写导致删除失败而返回 `null` 误导调用方，也不为此扩大 `File?` 返回类型。
+- **同子目录同 `url` 活跃任务直接复用**：单个 `dirname` 内 `url` 为活跃任务唯一主键，同一 `url` 正在下载时后续 `submit`/`await` 直接复用进行中的任务与结果（忽略后发请求的 `fileName`、`headers` 等参数差异），不额外报错以免污染进行中任务的 `url` 状态流或引入冗余冲突状态。
+- **同名子目录冲突仅在落盘时拦截**：下载子目录由库专属管理且不创建子目录，目标文件名与已有子目录重名仅在 `commitWorkspace` 原子重命名阶段拒绝并返回 `DownloadExceptionRenameFile`，不在 `prepareWorkspace` 预先增加额外磁盘检查分支。
 
 ## 测试覆盖对照
 

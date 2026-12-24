@@ -6,8 +6,10 @@ import androidx.lifecycle.lifecycleScope
 import com.sd.demo.downloader.databinding.SampleTakeFileBinding
 import com.sd.lib.downloader.DownloadRequest
 import com.sd.lib.downloader.Downloader
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class SampleTakeFile : ComponentActivity() {
   private val _binding by lazy { SampleTakeFileBinding.inflate(layoutInflater) }
@@ -33,8 +35,10 @@ class SampleTakeFile : ComponentActivity() {
       }
     }
 
-    val takeFile = _downloader.downloadDir { getFileByName(_takeFilename) }
-    logMsg { "takeFile:$takeFile" }
+    lifecycleScope.launch(Dispatchers.IO) {
+      val takeFile = _downloader.downloadDir { getFileByName(_takeFilename) }
+      logMsg { "takeFile:$takeFile" }
+    }
   }
 
   /** 开始下载 */
@@ -48,7 +52,9 @@ class SampleTakeFile : ComponentActivity() {
       _downloader.await(request)
         .onSuccess { file ->
           logMsg { "await onSuccess $file" }
-          val takeFile = _downloader.downloadDir { takeFile(file, _takeFilename) }
+          val takeFile = withContext(Dispatchers.IO) {
+            _downloader.downloadDir { takeFile(file, _takeFilename) }
+          }
           logMsg { "await onSuccess takeFile:$takeFile" }
         }
         .onFailure { error ->

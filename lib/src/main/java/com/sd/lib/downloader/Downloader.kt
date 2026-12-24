@@ -17,13 +17,13 @@ interface Downloader {
   fun downloadInfoFlowOf(url: String): Flow<DownloadInfo>
 
   /**
-   * 提交下载任务
+   * 提交下载任务，同一子目录下相同 [DownloadRequest.url] 已在进行中时直接复用该任务
    * @return 任务提交成功或已在下载中返回 true，下载地址为空返回 false
    */
   fun submit(request: DownloadRequest): Boolean
 
   /**
-   * 提交下载任务并挂起等待结果
+   * 提交下载任务并挂起等待结果，同一子目录下相同 [DownloadRequest.url] 已在进行中时直接等待并复用该任务结果
    * @param request 下载请求
    * @param cancelOnCoroutineCancellation 当前协程取消时是否联动取消下载任务，默认 false
    */
@@ -47,7 +47,7 @@ interface Downloader {
   /** 获取指定 [url] 按默认命名规则已下载完成的文件，不存在时返回 null；若下载时指定了自定义 [DownloadRequest.fileName]，请通过 [downloadDir] 的 [DownloadDirScope.getFileByName] 查询 */
   fun getDownloadFile(url: String): File?
 
-  /** 访问当前子目录的文件管理作用域 */
+  /** 在当前线程同步访问当前子目录的文件管理作用域 */
   fun <T> downloadDir(block: DownloadDirScope.() -> T): T
 
   companion object {

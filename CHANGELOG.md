@@ -5,7 +5,7 @@
 ### ⚠️ Breaking Changes
 
 - 移除 `DownloaderConfig` 与 `DownloaderConfig.Builder`，改由 `Downloader.init(context) { ... }`（`DownloaderInitScope`）初始化
-- 下载根目录配置改为惰性提供方法 `setDirectory { ... }`（`() -> File?`），在后台首次访问存储时调用
+- 下载根目录配置改为惰性提供方法 `setDirectory { ... }`（`() -> File?`），首次访问下载目录时调用
 - 私有进程的默认下载目录名将 `:` 替换为 `-`（如 `com.example-worker`），取代原来的 `com.example_worker`
 - `Downloader.dirname(name)` 的下载任务、状态查询、取消与状态流改为按子目录独立隔离，伴生对象上的全局 `downloadInfoFlow()` 和 `downloadInfoFlowOf(url)` 移为 `Downloader` 实例方法
 - 移除 `DownloadInfoCallback`、`registerCallback`、`unregisterCallback` 与扩展函数 `addTaskAwait`，统一使用 `downloadInfoFlow()`、`downloadInfoFlowOf(url)` 与 `await`

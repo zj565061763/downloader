@@ -5,7 +5,7 @@
 
 - 按子目录隔离作用域：`Downloader.dirname(name)` 的任务状态、`Flow` 与文件管理严格限定在该子目录内，互不串台
 - 纯 Kotlin 协程原生设计：提供 `Downloader.init(context) { ... }` 极简初始化、`data class` 请求默认参数、`Duration` 超时、`await` 挂起下载与 `downloadInfoFlow` 状态流
-- 冷启动零主线程 I/O：下载目录与进程名推迟到后台线程首次访问时惰性解析并缓存，不阻塞 `Application.onCreate`
+- 冷启动零主线程 I/O：下载目录与进程名推迟到首次访问下载目录时惰性解析并缓存，初始化期间不阻塞 `Application.onCreate`
 - 安全断点续传与纯粹传输扩展：默认启用标准 HTTPS 证书校验，自动通过强 `ETag` 校验断点一致性；通过 `HttpTransport` 接入 `OkHttp` 时无需重写断点与落盘逻辑
 
 # Gradle
@@ -85,13 +85,13 @@ interface Downloader {
   fun downloadInfoFlowOf(url: String): Flow<DownloadInfo>
 
   /**
-   * 提交下载任务
+   * 提交下载任务，同一子目录下相同 [DownloadRequest.url] 已在进行中时直接复用该任务
    * @return 任务提交成功或已在下载中返回 true，下载地址为空返回 false
    */
   fun submit(request: DownloadRequest): Boolean
 
   /**
-   * 提交下载任务并挂起等待结果
+   * 提交下载任务并挂起等待结果，同一子目录下相同 [DownloadRequest.url] 已在进行中时直接等待并复用该任务结果
    * @param request 下载请求
    * @param cancelOnCoroutineCancellation 当前协程取消时是否联动取消下载任务，默认 false
    */
@@ -115,7 +115,7 @@ interface Downloader {
   /** 获取指定 [url] 按默认命名规则已下载完成的文件，不存在时返回 null；若下载时指定了自定义 [DownloadRequest.fileName]，请通过 [downloadDir] 的 [DownloadDirScope.getFileByName] 查询 */
   fun getDownloadFile(url: String): File?
 
-  /** 访问当前子目录的文件管理作用域 */
+  /** 在当前线程同步访问当前子目录的文件管理作用域 */
   fun <T> downloadDir(block: DownloadDirScope.() -> T): T
 
   companion object {
@@ -157,7 +157,7 @@ interface DownloaderInitScope {
   /** 设置是否开启调试日志（Log tag: FDownloader），默认 false */
   fun setDebug(debug: Boolean)
 
-  /** 设置获取下载根目录的方法，在后台线程首次访问存储时惰性调用 */
+  /** 设置获取下载根目录的方法，首次访问下载目录时惰性调用 */
   fun setDirectory(directory: () -> File?)
 
   /** 设置全局最大并发下载任务数，默认 3 */

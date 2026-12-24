@@ -25,7 +25,7 @@ internal class RootDirectoryProvider(
   }
 }
 
-/** 推导应用专属默认下载根目录，在后台首次访问时执行并按安全进程名隔离 */
+/** 推导应用专属默认下载根目录，首次访问下载目录时执行并按安全进程名隔离 */
 internal fun Context.defaultDownloadDir(): File? {
   val rootDir = getExternalFilesDir(null) ?: filesDir ?: return null
   val baseDir = rootDir.resolve("sd.lib.downloader")
