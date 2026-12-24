@@ -144,7 +144,7 @@ internal class DownloadStore(
 
       var count = 0
       for (file in files) {
-        if (!isTempFileName(file.name)) {
+        if (!file.isFile || !isTempFileName(file.name)) {
           continue
         }
         if (file.name in protectedNames) {
@@ -154,7 +154,7 @@ internal class DownloadStore(
           continue
         }
         val isSidecar = file.name.endsWith(ETAG_TEMP_SUFFIX, ignoreCase = true)
-        if (file.deleteRecursively() && !isSidecar) {
+        if (file.delete() && !isSidecar) {
           count++
         }
       }
@@ -201,7 +201,6 @@ internal class DownloadStore(
   private fun ensureDirectoryLocked(): File? {
     val dir = runCatching { directoryProvider() }.getOrNull() ?: return null
     if (dir.isDirectory) return dir
-    if (dir.isFile && !dir.delete()) return null
     return if (dir.mkdirs() || dir.isDirectory) dir else null
   }
 }

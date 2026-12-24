@@ -88,6 +88,14 @@ class DownloadStoreTest {
     assertTrue(occupiedDir.isDirectory)
     assertEquals("important-data", occupiedDir.resolve("keep.txt").readText())
     assertEquals("source-bytes", externalSource.readText())
+
+    val occupiedRootFile = tempFolder.newFile("occupied-root-file").apply { writeText("keep-file") }
+    val fileOccupiedStore = DownloadStore { occupiedRootFile }
+    assertNull(fileOccupiedStore.prepareUrlWorkspace("https://example.com/a.bin"))
+    assertNull(fileOccupiedStore.takeFile(externalSource, "moved.bin"))
+    assertTrue(occupiedRootFile.isFile)
+    assertEquals("keep-file", occupiedRootFile.readText())
+    assertEquals("source-bytes", externalSource.readText())
   }
 
   @Test
@@ -105,6 +113,11 @@ class DownloadStoreTest {
     staleWs.tempFile.writeText("stale")
     staleWs.etagFile.writeText("\"e2\"")
 
+    val tempNamedDir = dir.resolve("backup.temp").apply {
+      mkdirs()
+      resolve("important.txt").writeText("keep-dir")
+    }
+
     val deleted = store.deleteTempFiles(
       protectedKeys = setOf(urlToKey(activeUrl)),
       deferredCleanupKeys = emptySet(),
@@ -114,6 +127,8 @@ class DownloadStoreTest {
     assertTrue(activeWs.etagFile.exists())
     assertFalse(staleWs.tempFile.exists())
     assertFalse(staleWs.etagFile.exists())
+    assertTrue(tempNamedDir.isDirectory)
+    assertEquals("keep-dir", tempNamedDir.resolve("important.txt").readText())
   }
 
   @Test
