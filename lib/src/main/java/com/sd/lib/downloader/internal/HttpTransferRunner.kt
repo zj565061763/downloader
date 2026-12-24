@@ -48,22 +48,23 @@ internal class HttpTransferRunner(
 
     // 1. 存在有效临时文件时优先发起 Range + If-Range 断点续传请求
     if (existingBytes > 0L) {
-      val rangeRequest = buildTransportRequest(
-        params = params,
-        rangeStart = existingBytes,
-        ifRange = validator,
-      )
+      val rangeRequest = buildTransportRequest(params, existingBytes, validator)
       var completed = false
       transport.execute(rangeRequest) { response ->
         when (val code = response.code) {
           HttpURLConnection.HTTP_PARTIAL -> {
-            saveValidatorIfNeeded(params, response, keepExistingWhenAbsent = true)
-            writePartialBody(response = response, tempFile = tempFile, existingBytes = existingBytes, onProgress = params.onProgress)
+            saveValidatorIfNeeded(params, response, true)
+            writePartialBody(
+              response = response,
+              tempFile = tempFile,
+              existingBytes = existingBytes,
+              onProgress = params.onProgress,
+            )
             completed = true
           }
           HttpURLConnection.HTTP_OK -> {
-            saveValidatorIfNeeded(params, response, keepExistingWhenAbsent = false)
-            writeFullBody(response = response, tempFile = tempFile, onProgress = params.onProgress)
+            saveValidatorIfNeeded(params, response, false)
+            writeFullBody(response, tempFile, params.onProgress)
             completed = true
           }
           HTTP_RANGE_NOT_SATISFIABLE -> {
@@ -81,17 +82,13 @@ internal class HttpTransferRunner(
     }
 
     // 2. 无断点或遇到 416 时执行从头开始的全量下载
-    val fullRequest = buildTransportRequest(
-      params = params,
-      rangeStart = 0L,
-      ifRange = null,
-    )
+    val fullRequest = buildTransportRequest(params, 0L, null)
     transport.execute(fullRequest) { response ->
       if (response.code != HttpURLConnection.HTTP_OK) {
         throw DownloadExceptionHttpResponseCode(response.code)
       }
-      saveValidatorIfNeeded(params, response, keepExistingWhenAbsent = false)
-      writeFullBody(response = response, tempFile = tempFile, onProgress = params.onProgress)
+      saveValidatorIfNeeded(params, response, false)
+      writeFullBody(response, tempFile, params.onProgress)
     }
   }
 }

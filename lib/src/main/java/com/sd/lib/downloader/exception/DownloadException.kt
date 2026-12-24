@@ -44,7 +44,7 @@ class DownloadExceptionIllegalUrl private constructor(
   message: String?,
   cause: Throwable?,
   private val isEmptyUrl: Boolean,
-) : DownloadException(message = message, cause = cause) {
+) : DownloadException(message, cause) {
   internal val messageResId: Int
     get() = if (isEmptyUrl) {
       R.string.lib_downloader_exception_empty_url
@@ -55,7 +55,7 @@ class DownloadExceptionIllegalUrl private constructor(
   constructor(
     message: String? = null,
     cause: Throwable? = null,
-  ) : this(message = message, cause = cause, isEmptyUrl = false)
+  ) : this(message, cause, false)
 
   override fun formatMessage(context: Context): String {
     return context.getString(messageResId)
@@ -63,11 +63,7 @@ class DownloadExceptionIllegalUrl private constructor(
 
   companion object {
     internal fun emptyUrl(): DownloadExceptionIllegalUrl {
-      return DownloadExceptionIllegalUrl(
-        message = "url is blank",
-        cause = null,
-        isEmptyUrl = true,
-      )
+      return DownloadExceptionIllegalUrl("url is blank", null, true)
     }
   }
 }

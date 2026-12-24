@@ -44,7 +44,7 @@ class DownloadStoreTest {
     staleWs.tempFile.writeText("stale")
     staleWs.etagFile.writeText("\"e2\"")
 
-    val deleted = store.deleteTempFiles(activeKeys = setOf(urlToKey(activeUrl)))
+    val deleted = store.deleteTempFiles(setOf(urlToKey(activeUrl)))
     assertEquals(1, deleted)
     assertTrue(activeWs.tempFile.exists())
     assertTrue(activeWs.etagFile.exists())
@@ -58,14 +58,14 @@ class DownloadStoreTest {
     val store = DownloadStore(tempFolder.newFolder("exe"))
 
     val normalSource = externalDir.resolve("raw.bin").apply { writeText("payload") }
-    val moved = store.takeFile(source = normalSource, targetName = "setup.exe")
+    val moved = store.takeFile(normalSource, "setup.exe")
     assertNotNull(moved)
     assertEquals("payload", store.existingNamedFile("setup.exe")?.readText())
     assertFalse(normalSource.exists())
 
     val anotherSource = externalDir.resolve("other.bin").apply { writeText("data") }
-    assertNull(store.takeFile(source = anotherSource, targetName = "bad.temp"))
-    assertNull(store.takeFile(source = anotherSource, targetName = "../escape.exe"))
+    assertNull(store.takeFile(anotherSource, "bad.temp"))
+    assertNull(store.takeFile(anotherSource, "../escape.exe"))
     assertTrue(anotherSource.exists())
   }
 }

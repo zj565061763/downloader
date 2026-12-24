@@ -17,14 +17,14 @@ internal fun parseHttpUrl(rawUrl: String): URL {
   val url = try {
     URL(rawUrl)
   } catch (e: MalformedURLException) {
-    throw DownloadExceptionIllegalUrl(message = rawUrl, cause = e)
+    throw DownloadExceptionIllegalUrl(rawUrl, e)
   }
   val protocol = url.protocol.lowercase()
   if (protocol != "http" && protocol != "https") {
-    throw DownloadExceptionIllegalUrl(message = "Unsupported protocol: $protocol")
+    throw DownloadExceptionIllegalUrl("Unsupported protocol: $protocol")
   }
   if (url.host.isNullOrBlank()) {
-    throw DownloadExceptionIllegalUrl(message = "Missing host: $rawUrl")
+    throw DownloadExceptionIllegalUrl("Missing host: $rawUrl")
   }
   return url
 }

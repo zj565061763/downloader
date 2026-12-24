@@ -60,10 +60,8 @@ internal class DownloaderRuntime(
   }
 
   private fun createDirectoryDownloader(dirname: String): DirectoryDownloader {
-    val store = DownloadStore(
-      directoryProvider = { settings.rootDirectory.get()?.resolve(dirname) },
-    )
-    val eventHub = DownloadEventHub(dirname = dirname, logger = _logger)
+    val store = DownloadStore { settings.rootDirectory.get()?.resolve(dirname) }
+    val eventHub = DownloadEventHub(dirname, _logger)
     val runner = DownloadTaskRunner(
       settings = settings,
       store = store,
@@ -89,9 +87,7 @@ internal class DownloaderRuntime(
     /** 创建独立运行时实例（供单元测试隔离使用） */
     fun create(initBlock: DownloaderInitScope.() -> Unit = {}): DownloaderRuntime {
       val scope = DownloaderInitScopeImpl().apply(initBlock)
-      return DownloaderRuntime(
-        settings = scope.buildSettings(defaultDirectoryProvider = { null }),
-      )
+      return DownloaderRuntime(scope.buildSettings { null })
     }
   }
 }

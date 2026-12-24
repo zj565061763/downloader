@@ -69,7 +69,7 @@ internal class TaskCoordinator(
         return
       }
       _activeTasks.remove(url)
-      trackTeardownJobLocked(key = current.key, job = current.job)
+      trackTeardownJobLocked(current.key, current.job)
       current
     }
     finalizeCancellation(slot)
@@ -85,7 +85,7 @@ internal class TaskCoordinator(
         val slot = iterator.next()
         if (slot.tryClaimTermination()) {
           iterator.remove()
-          trackTeardownJobLocked(key = slot.key, job = slot.job)
+          trackTeardownJobLocked(slot.key, slot.job)
           claimed.add(slot)
         }
       }
@@ -129,7 +129,7 @@ internal class TaskCoordinator(
         false
       } else {
         _activeTasks.remove(target.url)
-        trackTeardownJobLocked(key = target.key, job = target.job)
+        trackTeardownJobLocked(target.key, target.job)
         true
       }
     }
@@ -152,7 +152,7 @@ internal class TaskCoordinator(
       previousTeardown = _teardownJobs[key]
       newSlot = TaskSlot(url = url, key = key)
       newSlot.job = scope.launch(start = CoroutineStart.LAZY) {
-        runSlot(slot = newSlot, request = request, previousTeardown = previousTeardown)
+        runSlot(newSlot, request, previousTeardown)
       }
       _activeTasks[url] = newSlot
       logger.log(dirname) { "submit $url activeSize:${_activeTasks.size}" }
@@ -177,24 +177,20 @@ internal class TaskCoordinator(
     }
 
     try {
-      val file = runner.execute(
-        request = request,
-        tryClaimCommit = slot::tryClaimTermination,
-        onProgress = { progress ->
-          if (!slot.isTerminated) {
-            slot.activeInfo = progress
-            eventHub.emit(progress)
-          }
-        },
-      )
+      val file = runner.execute(request, slot::tryClaimTermination) { progress ->
+        if (!slot.isTerminated) {
+          slot.activeInfo = progress
+          eventHub.emit(progress)
+        }
+      }
       removeActiveSlot(slot)
-      eventHub.emit(DownloadInfo.Success(url = slot.url, file = file))
+      eventHub.emit(DownloadInfo.Success(slot.url, file))
       slot.complete(Result.success(file))
     } catch (e: Throwable) {
       if (slot.tryClaimTermination()) {
         removeActiveSlot(slot)
         val exception = DownloadException.wrap(e)
-        eventHub.emit(DownloadInfo.Error(url = slot.url, exception = exception))
+        eventHub.emit(DownloadInfo.Error(slot.url, exception))
         slot.complete(Result.failure(exception))
       }
     }
@@ -232,7 +228,7 @@ internal class TaskCoordinator(
   private fun rejectBlankUrl(url: String): DownloadExceptionIllegalUrl {
     val exception = DownloadExceptionIllegalUrl.emptyUrl()
     logger.log(dirname) { "reject blank url" }
-    eventHub.emit(DownloadInfo.Error(url = url, exception = exception))
+    eventHub.emit(DownloadInfo.Error(url, exception))
     return exception
   }
 

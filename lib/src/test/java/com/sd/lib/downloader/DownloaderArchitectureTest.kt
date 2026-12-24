@@ -38,7 +38,7 @@ class DownloaderArchitectureTest {
         setTransport { request, block ->
           delay(30L)
           val payload = "payload:${request.url}".toByteArray()
-          block(FakeHttpResponse(code = 200, bytes = payload))
+          block(FakeHttpResponse(200, payload))
         }
       }.use { runtime ->
         val apkDownloader = runtime.dirname("apk")
@@ -87,7 +87,7 @@ class DownloaderArchitectureTest {
               Thread.sleep(40L)
             }
           }
-          block(FakeHttpResponse(code = 200, bytes = "attempt-$attempt".toByteArray()))
+          block(FakeHttpResponse(200, "attempt-$attempt".toByteArray()))
         }
       }.use { runtime ->
         val downloader = runtime.dirname("apk")
@@ -116,7 +116,7 @@ class DownloaderArchitectureTest {
       DownloaderRuntime.create {
         setDirectory { root }
         setTransport { _, block ->
-          block(FakeHttpResponse(code = 200, bytes = "cached".toByteArray()))
+          block(FakeHttpResponse(200, "cached".toByteArray()))
         }
       }.use { runtime ->
         val downloader = runtime.dirname("order")
@@ -161,9 +161,9 @@ class DownloaderArchitectureTest {
             }
             block(
               FakeHttpResponse(
-                code = 200,
-                headers = mapOf("ETag" to etag, "Content-Length" to fullBytes.size.toString()),
-                stream = truncatedStream,
+                200,
+                mapOf("ETag" to etag, "Content-Length" to fullBytes.size.toString()),
+                truncatedStream,
               )
             )
           } else {
@@ -173,9 +173,9 @@ class DownloaderArchitectureTest {
             val remaining = fullBytes.copyOfRange(6, fullBytes.size)
             block(
               FakeHttpResponse(
-                code = 206,
-                headers = mapOf("ETag" to etag, "Content-Length" to remaining.size.toString()),
-                bytes = remaining,
+                206,
+                remaining,
+                mapOf("ETag" to etag, "Content-Length" to remaining.size.toString()),
               )
             )
           }
@@ -207,7 +207,7 @@ class DownloaderArchitectureTest {
         setDirectory { root }
         setTransport { _, block ->
           val call = transportCalls.incrementAndGet()
-          block(FakeHttpResponse(code = 200, bytes = "version-$call".toByteArray()))
+          block(FakeHttpResponse(200, "version-$call".toByteArray()))
         }
       }.use { runtime ->
         val downloader = runtime.dirname("files")
@@ -243,7 +243,7 @@ class DownloaderArchitectureTest {
           maxObserved.updateAndGet { prev -> maxOf(prev, active) }
           try {
             delay(50L)
-            block(FakeHttpResponse(code = 200, bytes = "ok".toByteArray()))
+            block(FakeHttpResponse(200, "ok".toByteArray()))
           } finally {
             currentActive.decrementAndGet()
           }
@@ -274,14 +274,14 @@ class DownloaderArchitectureTest {
         setTransport { _, block ->
           started.complete(Unit)
           releaseFinish.await()
-          block(FakeHttpResponse(code = 200, bytes = "done".toByteArray()))
+          block(FakeHttpResponse(200, "done".toByteArray()))
         }
       }.use { runtime ->
         val downloader = runtime.dirname("bg")
         val url = "https://example.com/movie.mp4"
 
         val callerJob = launch {
-          downloader.await(DownloadRequest(url), cancelOnCoroutineCancellation = false)
+          downloader.await(DownloadRequest(url), false)
         }
         started.await()
         callerJob.cancelAndJoin()
@@ -308,7 +308,7 @@ class DownloaderArchitectureTest {
         }
         setTransport { _, block ->
           transportCalled.incrementAndGet()
-          block(FakeHttpResponse(code = 200, bytes = "unexpected".toByteArray()))
+          block(FakeHttpResponse(200, "unexpected".toByteArray()))
         }
       }.use { runtime ->
         val downloader = runtime.dirname("validation")
@@ -341,7 +341,7 @@ private class FakeHttpResponse(
     code: Int,
     bytes: ByteArray,
     headers: Map<String, String> = mapOf("Content-Length" to bytes.size.toString()),
-  ) : this(code = code, headers = headers, stream = ByteArrayInputStream(bytes))
+  ) : this(code, headers, ByteArrayInputStream(bytes))
 
   override val body: InputStream get() = stream
 

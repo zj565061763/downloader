@@ -52,7 +52,7 @@ class SampleDownload : ComponentActivity() {
       url = _downloadUrl,
       preferBreakpoint = true,
       connectTimeout = 10.seconds,
-      progressStrategy = DownloadProgressStrategy.WhenProgressIncreased(increased = 1f),
+      progressStrategy = DownloadProgressStrategy.WhenProgressIncreased(1f),
     )
     _downloader.submit(request)
   }

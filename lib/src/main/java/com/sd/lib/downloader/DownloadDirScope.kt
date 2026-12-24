@@ -30,7 +30,7 @@ internal class DownloadDirScopeImpl(
   private val activeKeysProvider: () -> Set<String>,
 ) : DownloadDirScope {
   override fun deleteTempFiles(): Int {
-    return store.deleteTempFiles(activeKeys = activeKeysProvider())
+    return store.deleteTempFiles(activeKeysProvider())
   }
 
   override fun deleteDownloadFiles(): Int {
@@ -38,7 +38,7 @@ internal class DownloadDirScopeImpl(
   }
 
   override fun deleteDownloadFilesExcept(url: String): Int {
-    return store.deleteDownloadFiles(exceptUrl = url)
+    return store.deleteDownloadFiles(url)
   }
 
   override fun getFileByName(name: String): File? {
@@ -46,6 +46,6 @@ internal class DownloadDirScopeImpl(
   }
 
   override fun takeFile(file: File, name: String): File? {
-    return store.takeFile(source = file, targetName = name)
+    return store.takeFile(file, name)
   }
 }

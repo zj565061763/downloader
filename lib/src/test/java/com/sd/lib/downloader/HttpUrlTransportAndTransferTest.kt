@@ -64,7 +64,7 @@ class HttpUrlTransportAndTransferTest {
             body = slice,
           )
         } else {
-          writeHttpResponse(out = out, status = "500 Internal Server Error")
+          writeHttpResponse(out, "500 Internal Server Error")
         }
       }
 
@@ -73,7 +73,7 @@ class HttpUrlTransportAndTransferTest {
         etagFile.writeText(etag)
       }
 
-      _runner.transfer(newParams(path = "/file.bin", workspace = ws, preferBreakpoint = true))
+      _runner.transfer(newParams("/file.bin", ws, true))
       assertArrayEquals(fullPayload, ws.tempFile.readBytes())
     }
   }
@@ -98,7 +98,7 @@ class HttpUrlTransportAndTransferTest {
         etagFile.writeText("\"v1\"")
       }
 
-      _runner.transfer(newParams(path = "/updated.bin", workspace = ws, preferBreakpoint = true))
+      _runner.transfer(newParams("/updated.bin", ws, true))
       assertArrayEquals(newPayload, ws.tempFile.readBytes())
       assertEquals(newEtag, ws.etagFile.readText())
     }
@@ -110,7 +110,7 @@ class HttpUrlTransportAndTransferTest {
       val payload = "FRESH_DATA".toByteArray()
       _server.handle { request, out ->
         if (request.headers.containsKey("range")) {
-          writeHttpResponse(out = out, status = "416 Range Not Satisfiable")
+          writeHttpResponse(out, "416 Range Not Satisfiable")
         } else {
           writeHttpResponse(
             out = out,
@@ -126,7 +126,7 @@ class HttpUrlTransportAndTransferTest {
         etagFile.writeText("\"old\"")
       }
 
-      _runner.transfer(newParams(path = "/fallback.bin", workspace = ws, preferBreakpoint = true))
+      _runner.transfer(newParams("/fallback.bin", ws, true))
       assertArrayEquals(payload, ws.tempFile.readBytes())
     }
   }
@@ -138,9 +138,9 @@ class HttpUrlTransportAndTransferTest {
       _server.handle { request, out ->
         if (request.path == "/start") {
           writeHttpResponse(
-            out = out,
-            status = "302 Found",
-            headers = mapOf("Location" to "http://127.0.0.1:${_server.port}/final"),
+            out,
+            "302 Found",
+            mapOf("Location" to "http://127.0.0.1:${_server.port}/final"),
           )
         } else {
           writeHttpResponse(
@@ -153,7 +153,7 @@ class HttpUrlTransportAndTransferTest {
       }
 
       val ws = newWorkspace("redirect")
-      _runner.transfer(newParams(path = "/start", workspace = ws))
+      _runner.transfer(newParams("/start", ws))
       assertArrayEquals(payload, ws.tempFile.readBytes())
     }
   }
@@ -184,21 +184,21 @@ class HttpUrlTransportAndTransferTest {
           when (request.path) {
             "/step1" -> {
               writeHttpResponse(
-                out = out,
-                status = "302 Found",
-                headers = mapOf("Location" to "http://127.0.0.1:${_server.port}/step2"),
+                out,
+                "302 Found",
+                mapOf("Location" to "http://127.0.0.1:${_server.port}/step2"),
               )
             }
             "/step2" -> {
               sameOriginAuth = request.headers["authorization"]
               writeHttpResponse(
-                out = out,
-                status = "302 Found",
-                headers = mapOf("Location" to "http://127.0.0.1:${cdnServer.port}/file.bin"),
+                out,
+                "302 Found",
+                mapOf("Location" to "http://127.0.0.1:${cdnServer.port}/file.bin"),
               )
             }
             else -> {
-              writeHttpResponse(out = out, status = "404 Not Found")
+              writeHttpResponse(out, "404 Not Found")
             }
           }
         }
@@ -233,12 +233,12 @@ class HttpUrlTransportAndTransferTest {
   fun `non-200 status throws DownloadExceptionHttpResponseCode`() {
     runBlocking {
       _server.handle { _, out ->
-        writeHttpResponse(out = out, status = "404 Not Found")
+        writeHttpResponse(out, "404 Not Found")
       }
 
       val ws = newWorkspace("404")
       try {
-        _runner.transfer(newParams(path = "/missing", workspace = ws))
+        _runner.transfer(newParams("/missing", ws))
         fail("Expected DownloadExceptionHttpResponseCode")
       } catch (e: DownloadExceptionHttpResponseCode) {
         assertEquals(404, e.code)
@@ -306,7 +306,7 @@ class HttpUrlTransportAndTransferTest {
 
       val ws = newWorkspace("truncated")
       try {
-        _runner.transfer(newParams(path = "/truncated", workspace = ws))
+        _runner.transfer(newParams("/truncated", ws))
         fail("Expected DownloadExceptionHttp")
       } catch (_: DownloadExceptionHttp) {
       } catch (e: CancellationException) {
@@ -390,7 +390,7 @@ private class MiniHttpServer : Closeable {
         }
       }
       val out = client.getOutputStream()
-      _handler?.invoke(MiniHttpRequest(path = path, headers = headers), out)
+      _handler?.invoke(MiniHttpRequest(path, headers), out)
       out.flush()
     }
   }

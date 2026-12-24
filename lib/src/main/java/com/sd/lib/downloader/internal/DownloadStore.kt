@@ -9,7 +9,7 @@ internal class DownloadStore(
 ) {
   private val _lock = Any()
 
-  constructor(directory: File) : this(directoryProvider = { directory })
+  constructor(directory: File) : this({ directory })
 
   /** 单次下载任务对应的工作文件集合 */
   class Workspace(
@@ -91,7 +91,7 @@ internal class DownloadStore(
       if (source.renameTo(destination)) {
         return destination
       }
-      return moveByCopyLocked(source = source, destination = destination)
+      return moveByCopyLocked(source, destination)
     }
   }
 

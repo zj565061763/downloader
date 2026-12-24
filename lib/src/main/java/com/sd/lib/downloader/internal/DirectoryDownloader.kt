@@ -21,7 +21,7 @@ internal class DirectoryDownloader(
   }
 
   override fun downloadInfoFlowOf(url: String): Flow<DownloadInfo> {
-    return eventHub.flowOf(url = url, activeInfoProvider = coordinator::getActiveInfo)
+    return eventHub.flowOf(url, coordinator::getActiveInfo)
   }
 
   override fun submit(request: DownloadRequest): Boolean {
@@ -32,10 +32,7 @@ internal class DirectoryDownloader(
     request: DownloadRequest,
     cancelOnCoroutineCancellation: Boolean,
   ): Result<File> {
-    return coordinator.await(
-      request = request,
-      cancelOnCoroutineCancellation = cancelOnCoroutineCancellation,
-    )
+    return coordinator.await(request, cancelOnCoroutineCancellation)
   }
 
   override fun cancel(url: String) {
@@ -60,10 +57,7 @@ internal class DirectoryDownloader(
 
   override fun <T> downloadDir(block: DownloadDirScope.() -> T): T {
     return store.withLock {
-      DownloadDirScopeImpl(
-        store = store,
-        activeKeysProvider = coordinator::occupiedKeys,
-      ).block()
+      DownloadDirScopeImpl(store, coordinator::occupiedKeys).block()
     }
   }
 }

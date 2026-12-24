@@ -43,10 +43,7 @@ class HttpUrlTransport : HttpTransport {
         }
       }
       try {
-        val connection = openConnectionWithRedirects(
-          request = request,
-          activeConnection = activeConnection,
-        )
+        val connection = openConnectionWithRedirects(request, activeConnection)
         block(UrlConnectionResponse(connection))
       } catch (e: IOException) {
         currentCoroutineContext().ensureActive()
@@ -118,14 +115,14 @@ private fun resolveRedirectUrl(base: URL, location: String): URL {
   val target = try {
     URL(base, location)
   } catch (e: MalformedURLException) {
-    throw DownloadExceptionIllegalUrl(message = location, cause = e)
+    throw DownloadExceptionIllegalUrl(location, e)
   }
   val protocol = target.protocol.lowercase()
   if (protocol != "http" && protocol != "https") {
-    throw DownloadExceptionIllegalUrl(message = "Unsupported redirect protocol: $protocol")
+    throw DownloadExceptionIllegalUrl("Unsupported redirect protocol: $protocol")
   }
   if (target.host.isNullOrBlank()) {
-    throw DownloadExceptionIllegalUrl(message = "Missing redirect host: $location")
+    throw DownloadExceptionIllegalUrl("Missing redirect host: $location")
   }
   return target
 }

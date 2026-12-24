@@ -2,8 +2,8 @@ package com.sd.lib.downloader.internal
 
 import com.sd.lib.downloader.DownloadInfo
 import com.sd.lib.downloader.DownloadRequest
-import com.sd.lib.downloader.exception.DownloadExceptionDirectory
 import com.sd.lib.downloader.exception.DownloadException
+import com.sd.lib.downloader.exception.DownloadExceptionDirectory
 import com.sd.lib.downloader.exception.DownloadExceptionRenameFile
 import com.sd.lib.downloader.exception.DownloadExceptionTempFileNotFound
 import kotlinx.coroutines.CancellationException
@@ -34,13 +34,13 @@ internal class DownloadTaskRunner(
     parseHttpUrl(request.url)
 
     // 1. 未开启覆盖时优先检查本地已完成文件，命中后无需占用并发下载槽位
-    tryReuseExistingFile(request = request, tryClaimCommit = tryClaimCommit)?.also { cached ->
+    tryReuseExistingFile(request, tryClaimCommit)?.also { cached ->
       return cached
     }
 
     // 2. 获取并发槽并准备工作区文件
     return semaphore.withPermit {
-      tryReuseExistingFile(request = request, tryClaimCommit = tryClaimCommit)?.also { cached ->
+      tryReuseExistingFile(request, tryClaimCommit)?.also { cached ->
         return@withPermit cached
       }
 
@@ -50,8 +50,8 @@ internal class DownloadTaskRunner(
       }
 
       val throttler = ProgressThrottler(
-        url = request.url,
-        strategy = request.progressStrategy ?: settings.progressStrategy,
+        request.url,
+        request.progressStrategy ?: settings.progressStrategy,
       )
       val transferParams = HttpTransferRunner.Params(
         url = request.url,
@@ -69,24 +69,22 @@ internal class DownloadTaskRunner(
       try {
         transferRunner.transfer(transferParams)
       } catch (e: Throwable) {
-        cleanupTempIfNotBreakpoint(request = request, workspace = workspace)
-        if (e is CancellationException) {
-          throw e
-        }
+        cleanupTempIfNotBreakpoint(request, workspace)
+        if (e is CancellationException) throw e
         throw DownloadException.wrap(e)
       }
 
       // 4. 抢占终态提交权并将临时文件原子重命名为目标文件
       currentCoroutineContext().ensureActive()
       if (!tryClaimCommit()) {
-        cleanupTempIfNotBreakpoint(request = request, workspace = workspace)
+        cleanupTempIfNotBreakpoint(request, workspace)
         throw CancellationException("Task cancelled before file commit")
       }
       if (!workspace.tempFile.isFile) {
         throw DownloadExceptionTempFileNotFound()
       }
       if (!store.commitWorkspace(workspace)) {
-        cleanupTempIfNotBreakpoint(request = request, workspace = workspace)
+        cleanupTempIfNotBreakpoint(request, workspace)
         throw DownloadExceptionRenameFile()
       }
       workspace.targetFile
