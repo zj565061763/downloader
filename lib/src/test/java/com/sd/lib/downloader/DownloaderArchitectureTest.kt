@@ -7,6 +7,8 @@ import com.sd.lib.downloader.exception.DownloadExceptionHttp
 import com.sd.lib.downloader.exception.DownloadExceptionIllegalFileName
 import com.sd.lib.downloader.exception.DownloadExceptionIllegalUrl
 import com.sd.lib.downloader.exception.DownloadExceptionTempFileNotFound
+import com.sd.lib.downloader.internal.DownloadEventHub
+import com.sd.lib.downloader.internal.DownloadLogger
 import com.sd.lib.downloader.transport.HttpTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -29,6 +31,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
 import java.io.EOFException
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.CopyOnWriteArrayList
@@ -457,6 +460,38 @@ class DownloaderArchitectureTest {
         assertEquals(1, collected.count { it is DownloadInfo.Initialized })
         assertTrue(collected.last() is DownloadInfo.Success)
       }
+    }
+  }
+
+  @Test
+  fun `downloadInfoFlowOf drops stale buffered events older than replayed snapshot without blocking subsequent task`() {
+    runBlocking {
+      val hub = DownloadEventHub("flow-dedupe", DownloadLogger(false))
+      val url = "https://example.com/midway.bin"
+      val total = 65_536L
+      val p24k = DownloadInfo.Progress(url = url, total = total, current = 24_576L, progress = 37.5f)
+      val p32k = DownloadInfo.Progress(url = url, total = total, current = 32_768L, progress = 50f)
+      val p40k = DownloadInfo.Progress(url = url, total = total, current = 40_960L, progress = 62.5f)
+      val success = DownloadInfo.Success(url, File("done.bin"))
+      val nextInit = DownloadInfo.Initialized(url)
+      val nextP8k = DownloadInfo.Progress(url = url, total = total, current = 8_192L, progress = 12.5f)
+
+      val collectedDeferred = async(start = CoroutineStart.UNDISPATCHED) {
+        hub.flowOf(url) {
+          // 模拟订阅槽位已注册、读取当前快照前后台连续推入缓冲区的旧事件
+          hub.emit(DownloadInfo.Initialized(url))
+          hub.emit(p24k)
+          hub.emit(p32k)
+          p32k
+        }.take(5).toList()
+      }
+
+      hub.emit(p40k)
+      hub.emit(success)
+      hub.emit(nextInit)
+      hub.emit(nextP8k)
+
+      assertEquals(listOf(p32k, p40k, success, nextInit, nextP8k), collectedDeferred.await())
     }
   }
 

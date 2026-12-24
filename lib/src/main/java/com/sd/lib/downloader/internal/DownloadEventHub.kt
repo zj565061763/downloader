@@ -45,13 +45,27 @@ internal class DownloadEventHub(
         .collect { info ->
           val snapshot = pendingDedupeSnapshot
           if (snapshot != null) {
-            pendingDedupeSnapshot = null
-            if (info == snapshot) {
+            if (isNotNewerThanSnapshot(info, snapshot)) {
               return@collect
             }
+            pendingDedupeSnapshot = null
           }
           emit(info)
         }
+    }
+  }
+}
+
+/** 判断缓冲区中的事件 [info] 是否不晚于订阅瞬间已补发的活跃快照 [snapshot] */
+private fun isNotNewerThanSnapshot(
+  info: DownloadInfo,
+  snapshot: ActiveDownloadInfo,
+): Boolean {
+  return when (snapshot) {
+    is DownloadInfo.Initialized -> info is DownloadInfo.Initialized
+    is DownloadInfo.Progress -> {
+      info is DownloadInfo.Initialized ||
+        (info is DownloadInfo.Progress && info.current <= snapshot.current)
     }
   }
 }
