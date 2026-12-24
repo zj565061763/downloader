@@ -2,6 +2,7 @@ package com.sd.lib.downloader
 
 import com.sd.lib.downloader.exception.DownloadExceptionCancellation
 import com.sd.lib.downloader.exception.DownloadExceptionIllegalUrl
+import com.sd.lib.downloader.exception.DownloadExceptionTempFileNotFound
 import com.sd.lib.downloader.internal.DownloaderRuntime
 import com.sd.lib.downloader.transport.HttpTransport
 import kotlinx.coroutines.CompletableDeferred
@@ -13,6 +14,7 @@ import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -327,6 +329,88 @@ class DownloaderArchitectureTest {
 
         assertEquals(0, transportCalled.get())
         assertEquals(0, dirCalled.get())
+      }
+    }
+  }
+
+  @Test
+  fun `commit failure after claiming termination completes with Error and cleans up active slot`() {
+    runBlocking {
+      val root = tempFolder.newFolder("root")
+      val shouldDeleteTempBeforeCommit = AtomicInteger(1)
+
+      DownloaderRuntime.create {
+        setDirectory { root }
+        setTransport { _, block ->
+          block(FakeHttpResponse(200, "payload".toByteArray()))
+          if (shouldDeleteTempBeforeCommit.getAndDecrement() > 0) {
+            root.resolve("commit-fail").listFiles()?.forEach { it.delete() }
+          }
+        }
+      }.use { runtime ->
+        val downloader = runtime.dirname("commit-fail")
+        val url = "https://example.com/app.apk"
+        val events = CopyOnWriteArrayList<DownloadInfo>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+          downloader.downloadInfoFlowOf(url).collect { events.add(it) }
+        }
+
+        val failedResult = withTimeout(2_000L) {
+          downloader.await(DownloadRequest(url))
+        }
+        assertTrue(failedResult.exceptionOrNull() is DownloadExceptionTempFileNotFound)
+        assertFalse(downloader.hasTask(url))
+        assertTrue(events.last() is DownloadInfo.Error)
+
+        val retryFile = withTimeout(2_000L) {
+          downloader.await(DownloadRequest(url)).getOrThrow()
+        }
+        collector.cancelAndJoin()
+        assertEquals("payload", retryFile.readText())
+      }
+    }
+  }
+
+  @Test
+  fun `downloadInfoFlowOf replays current active snapshot on late subscription and filters other urls`() {
+    runBlocking {
+      val targetTransferEntered = CompletableDeferred<Unit>()
+      val releaseTarget = CompletableDeferred<Unit>()
+      val root = tempFolder.newFolder("root")
+      val targetUrl = "https://example.com/target.bin"
+      val otherUrl = "https://example.com/other.bin"
+
+      DownloaderRuntime.create {
+        setDirectory { root }
+        setTransport { request, block ->
+          if (request.url == targetUrl) {
+            targetTransferEntered.complete(Unit)
+            releaseTarget.await()
+          }
+          block(FakeHttpResponse(200, "ok:${request.url}".toByteArray()))
+        }
+      }.use { runtime ->
+        val downloader = runtime.dirname("flow-of")
+        val targetDeferred = async { downloader.await(DownloadRequest(targetUrl)) }
+        targetTransferEntered.await()
+
+        val collected = CopyOnWriteArrayList<DownloadInfo>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+          downloader.downloadInfoFlowOf(targetUrl).collect { collected.add(it) }
+        }
+        assertEquals(1, collected.size)
+        assertTrue(collected[0] is DownloadInfo.Initialized)
+
+        downloader.await(DownloadRequest(otherUrl)).getOrThrow()
+        assertEquals(1, collected.size)
+
+        releaseTarget.complete(Unit)
+        targetDeferred.await().getOrThrow()
+        collector.cancelAndJoin()
+
+        assertTrue(collected.all { it.url == targetUrl })
+        assertEquals(1, collected.count { it is DownloadInfo.Initialized })
+        assertTrue(collected.last() is DownloadInfo.Success)
       }
     }
   }

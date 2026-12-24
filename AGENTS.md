@@ -47,5 +47,5 @@
 | `DownloaderInitTest` | `Downloader.init` 首次/重复调用返回值、`initBlock` 异常回滚不残留、`init`/`dirname` 期间目录惰性不提前触发、目录返回 `null` 后恢复缓存，以及进程名 `cmdline` 回退与 `:` 转 `-` 路径消毒 |
 | `UrlFileNamerTest` | 带查询参数/锚点的 URL 扩展名提取、无后缀 REST 接口、域名根路径、保留 `.temp` 后缀过滤与中文路径解析 |
 | `DownloadStoreTest` | 工作区原子提交与伴随文件清理、`deleteTempFiles` 跳过活跃任务键、`takeFile` 移动文件及非法后缀/路径穿越拦截 |
-| `DownloaderArchitectureTest` | 跨 `dirname` 同 URL 隔离、取消后立即 `await` 重下不串旧取消结果、缓存瞬时命中下 `Initialized -> Success` 保序、自定义 `HttpTransport` 自动继承 `Range`/`If-Range` 断点续传与统一非法 URL 拦截、`overwrite` 覆盖策略、跨目录并发上限与调用协程取消解耦 |
-| `HttpUrlTransportAndTransferTest` | `206` 断点续传、远端 `ETag` 变更 `200` 全量重写、`416` 自动回退、同源/跨域 `302` 重定向鉴权头处理、非 `2xx` 状态码异常、流式传输协程取消与响应提前断流完整性校验 |
+| `DownloaderArchitectureTest` | 跨 `dirname` 同 URL 隔离、取消后立即 `await` 重下不串旧取消结果、缓存瞬时命中下 `Initialized -> Success` 保序、`downloadInfoFlowOf` 进行中快照补发与 URL 过滤、落盘提交失败异常收敛与槽位清理、自定义 `HttpTransport` 自动继承 `Range`/`If-Range` 断点续传与统一非法 URL 拦截、`overwrite` 覆盖策略、跨目录并发上限与调用协程取消解耦 |
+| `HttpUrlTransportAndTransferTest` | `206` 断点续传、远端 `ETag` 变更 `200` 全量重写、`416` 自动回退、同源/跨域 `302` 重定向鉴权头处理、非 `2xx` 状态码异常与消息包含状态码、`SSLException` 子类本地化映射、流式传输协程取消与响应提前断流完整性校验 |

@@ -33,19 +33,20 @@ internal class DownloadEventHub(
     activeInfoProvider: (String) -> ActiveDownloadInfo?,
   ): Flow<DownloadInfo> {
     return flow {
-      var checkedInitialDuplicate = false
-      var initialSnapshot: ActiveDownloadInfo? = null
+      var pendingDedupeSnapshot: ActiveDownloadInfo? = null
       _events
         .onSubscription {
-          initialSnapshot = activeInfoProvider(url)?.also { active ->
-            emit(active)
+          activeInfoProvider(url)?.also { active ->
+            pendingDedupeSnapshot = active
+            this@flow.emit(active)
           }
         }
         .filter { it.url == url }
         .collect { info ->
-          if (!checkedInitialDuplicate && initialSnapshot != null) {
-            checkedInitialDuplicate = true
-            if (info == initialSnapshot) {
+          val snapshot = pendingDedupeSnapshot
+          if (snapshot != null) {
+            pendingDedupeSnapshot = null
+            if (info == snapshot) {
               return@collect
             }
           }

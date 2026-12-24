@@ -176,8 +176,17 @@ internal class TaskCoordinator(
       }
     }
 
+    var claimedByRunner = false
+    val claimCommit = {
+      val claimed = slot.tryClaimTermination()
+      if (claimed) {
+        claimedByRunner = true
+      }
+      claimed
+    }
+
     try {
-      val file = runner.execute(request, slot::tryClaimTermination) { progress ->
+      val file = runner.execute(request, claimCommit) { progress ->
         if (!slot.isTerminated) {
           slot.activeInfo = progress
           eventHub.emit(progress)
@@ -187,7 +196,7 @@ internal class TaskCoordinator(
       eventHub.emit(DownloadInfo.Success(slot.url, file))
       slot.complete(Result.success(file))
     } catch (e: Throwable) {
-      if (slot.tryClaimTermination()) {
+      if (claimedByRunner || slot.tryClaimTermination()) {
         removeActiveSlot(slot)
         val exception = DownloadException.wrap(e)
         eventHub.emit(DownloadInfo.Error(slot.url, exception))
