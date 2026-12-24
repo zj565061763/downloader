@@ -414,6 +414,140 @@ class DownloaderArchitectureTest {
       }
     }
   }
+
+  @Test
+  fun `cancel followed immediately by deleteTempFiles removes breakpoint temp files after teardown`() {
+    runBlocking {
+      val firstChunkWritten = CompletableDeferred<Unit>()
+      val teardownFinished = CompletableDeferred<Unit>()
+      val root = tempFolder.newFolder("root")
+
+      DownloaderRuntime.create {
+        setDirectory { root }
+        setProgressStrategy(DownloadProgressStrategy.Always)
+        setTransport { _, block ->
+          val stream = object : InputStream() {
+            private val _header = "partial-data".toByteArray()
+            private var _pos = 0
+
+            override fun read(): Int {
+              if (_pos < _header.size) {
+                return _header[_pos++].toInt() and 0xff
+              }
+              Thread.sleep(2_000L)
+              return -1
+            }
+          }
+          try {
+            block(
+              FakeHttpResponse(
+                200,
+                mapOf("ETag" to "\"v1\"", "Content-Length" to "1024"),
+                stream,
+              )
+            )
+          } finally {
+            // 模拟后台 IO 断连与流关闭的异步收尾耗时
+            Thread.sleep(50L)
+            teardownFinished.complete(Unit)
+          }
+        }
+      }.use { runtime ->
+        val downloader = runtime.dirname("cleanup")
+        val url = "https://example.com/large.apk"
+        val progressObserver = launch(start = CoroutineStart.UNDISPATCHED) {
+          downloader.downloadInfoFlowOf(url).collect { info ->
+            if (info is DownloadInfo.Progress && info.current > 0L) {
+              firstChunkWritten.complete(Unit)
+            }
+          }
+        }
+
+        downloader.submit(DownloadRequest(url = url, preferBreakpoint = true))
+        firstChunkWritten.await()
+
+        downloader.cancel(url)
+        val firstDeleteCount = downloader.downloadDir { deleteTempFiles() }
+        val secondDeleteCount = downloader.downloadDir { deleteTempFiles() }
+        assertEquals(1, firstDeleteCount)
+        assertEquals(0, secondDeleteCount)
+
+        teardownFinished.await()
+        // 等待 finally 中的延迟清理执行完毕
+        withTimeout(2_000L) {
+          while (!root.resolve("cleanup").list().isNullOrEmpty()) {
+            delay(10L)
+          }
+        }
+        progressObserver.cancelAndJoin()
+        assertTrue(root.resolve("cleanup").list().isNullOrEmpty())
+      }
+    }
+  }
+
+  @Test
+  fun `concurrent progress and cancel never emit Progress after Cancelled`() {
+    runBlocking {
+      val root = tempFolder.newFolder("root")
+      DownloaderRuntime.create {
+        setDirectory { root }
+        setProgressStrategy(DownloadProgressStrategy.Always)
+        setTransport { _, block ->
+          val totalBytes = 64 * 1024
+          val stream = object : InputStream() {
+            private var _remaining = totalBytes
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+              if (_remaining <= 0) return -1
+              val step = minOf(64, len, _remaining)
+              _remaining -= step
+              Thread.yield()
+              return step
+            }
+
+            override fun read(): Int {
+              if (_remaining <= 0) return -1
+              _remaining--
+              return 1
+            }
+          }
+          block(
+            FakeHttpResponse(
+              200,
+              mapOf("Content-Length" to totalBytes.toString()),
+              stream,
+            )
+          )
+        }
+      }.use { runtime ->
+        val downloader = runtime.dirname("strict-order")
+        repeat(30) { round ->
+          val url = "https://example.com/stream-$round.bin"
+          val events = CopyOnWriteArrayList<DownloadInfo>()
+          val firstProgress = CompletableDeferred<Unit>()
+          val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            downloader.downloadInfoFlowOf(url).collect { info ->
+              events.add(info)
+              if (info is DownloadInfo.Progress) {
+                firstProgress.complete(Unit)
+              }
+            }
+          }
+
+          downloader.submit(DownloadRequest(url))
+          withTimeout(2_000L) { firstProgress.await() }
+          downloader.cancel(url)
+          delay(15L)
+          collector.cancelAndJoin()
+
+          assertTrue(events.first() is DownloadInfo.Initialized)
+          val cancelledIndex = events.indexOfFirst { it is DownloadInfo.Cancelled }
+          assertTrue(cancelledIndex > 0)
+          assertEquals(events.lastIndex, cancelledIndex)
+        }
+      }
+    }
+  }
 }
 
 private class FakeHttpResponse(

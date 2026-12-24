@@ -45,12 +45,11 @@ internal fun urlToKey(url: String): String {
 internal fun extractUrlExtension(url: String): String {
   val cleanUrl = url.substringBefore('#').substringBefore('?')
   val path = if ("://" in cleanUrl) {
-    val afterScheme = cleanUrl.substringAfter("://")
-    if ('/' !in afterScheme) "" else afterScheme.substringAfter('/')
+    cleanUrl.substringAfter("://").substringAfter('/', "")
   } else {
     cleanUrl
   }
-  val fileName = path.trimEnd('/').substringAfterLast('/')
+  val fileName = path.substringAfterLast('/')
   val dotIndex = fileName.lastIndexOf('.')
   if (dotIndex <= 0 || dotIndex == fileName.lastIndex) {
     return ""
@@ -76,7 +75,7 @@ internal fun isTempFileName(name: String): Boolean {
 private fun isSafeDownloadExtension(ext: String): Boolean {
   return ext.length in 1..MAX_EXTENSION_LENGTH &&
     !ext.equals(EXT_TEMP, ignoreCase = true) &&
-    ext.all(Char::isLetterOrDigit)
+    ext.all(::isAsciiLetterOrDigit)
 }
 
 internal fun isValidSingleFileName(name: String): Boolean {
@@ -85,6 +84,10 @@ internal fun isValidSingleFileName(name: String): Boolean {
     name != ".." &&
     '/' !in name &&
     '\\' !in name
+}
+
+private fun isAsciiLetterOrDigit(ch: Char): Boolean {
+  return ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9'
 }
 
 private fun md5Hex(input: String): String {

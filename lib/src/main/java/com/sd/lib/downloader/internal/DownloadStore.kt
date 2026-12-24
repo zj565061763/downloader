@@ -1,6 +1,7 @@
 package com.sd.lib.downloader.internal
 
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 
 /** 单个下载子目录的文件存储管理器，目录路径惰性求值且所有目录级读写通过实例锁串行化 */
@@ -73,6 +74,15 @@ internal class DownloadStore(
     }
   }
 
+  /** 清理指定摘要键 [key] 对应的临时数据文件与断点校验文件 */
+  fun cleanupTempByKey(key: String) {
+    synchronized(_lock) {
+      val dir = resolveExistingDirectoryLocked() ?: return
+      dir.resolve(keyToTempFileName(key)).delete()
+      dir.resolve(keyToEtagFileName(key)).delete()
+    }
+  }
+
   /** 将外部或已下载的 [source] 移动到当前目录并重命名为 [targetName]（为空时保留原名） */
   fun takeFile(source: File, targetName: String): File? {
     val finalName = targetName.ifEmpty { source.name }
@@ -85,30 +95,43 @@ internal class DownloadStore(
       if (isSameFile(source, destination)) {
         return destination
       }
-      if (destination.exists()) {
-        destination.deleteRecursively()
-      }
-      if (source.renameTo(destination)) {
+      if (!destination.isDirectory && source.renameTo(destination)) {
         return destination
       }
-      return moveByCopyLocked(source, destination)
+      return copyAndReplaceAtomically(
+        source = source,
+        destination = destination,
+      )
     }
   }
 
-  /** 删除不属于 [activeKeys] 的所有临时文件，返回删除的主临时文件个数 */
-  fun deleteTempFiles(activeKeys: Set<String>): Int {
+  /** 删除不属于 [protectedKeys] 的临时文件并计入 [deferredCleanupKeys] 中待收尾删除的主临时文件，返回清理的主临时文件个数 */
+  fun deleteTempFiles(
+    protectedKeys: Set<String>,
+    deferredCleanupKeys: Set<String> = emptySet(),
+  ): Int {
     synchronized(_lock) {
       val dir = resolveExistingDirectoryLocked() ?: return 0
       val files = dir.listFiles() ?: return 0
-      val protectedNames = HashSet<String>(activeKeys.size * 2)
-      for (key in activeKeys) {
+      val protectedNames = HashSet<String>(protectedKeys.size * 2)
+      for (key in protectedKeys) {
         protectedNames.add(keyToTempFileName(key))
         protectedNames.add(keyToEtagFileName(key))
+      }
+      val deferredMainTempNames = HashSet<String>(deferredCleanupKeys.size)
+      for (key in deferredCleanupKeys) {
+        deferredMainTempNames.add(keyToTempFileName(key))
       }
 
       var count = 0
       for (file in files) {
-        if (!isTempFileName(file.name) || file.name in protectedNames) {
+        if (!isTempFileName(file.name)) {
+          continue
+        }
+        if (file.name in protectedNames) {
+          if (file.name in deferredMainTempNames) {
+            count++
+          }
           continue
         }
         val isSidecar = file.name.endsWith(ETAG_TEMP_SUFFIX, ignoreCase = true)
@@ -159,15 +182,39 @@ internal class DownloadStore(
   }
 }
 
-/** 跨挂载点 renameTo 失败时回退为复制后删除源文件 */
-private fun moveByCopyLocked(source: File, destination: File): File? {
-  return try {
-    source.copyTo(destination, overwrite = true)
-    source.delete()
-    destination
+/** 跨挂载点或覆盖重命名失败时，先拷贝到同目录临时文件落盘再原子替换为目标文件 */
+internal fun copyAndReplaceAtomically(
+  source: File,
+  destination: File,
+): File? {
+  val parentDir = destination.parentFile ?: return null
+  val tempFile = try {
+    File.createTempFile("take_", ".$EXT_TEMP", parentDir)
   } catch (_: IOException) {
-    destination.delete()
-    null
+    return null
+  }
+  try {
+    source.inputStream().use { input ->
+      FileOutputStream(tempFile, false).use { output ->
+        input.copyTo(output)
+        output.flush()
+        runCatching { output.fd.sync() }
+      }
+    }
+    if (destination.exists() && !destination.deleteRecursively()) {
+      return null
+    }
+    if (!tempFile.renameTo(destination)) {
+      return null
+    }
+    source.delete()
+    return destination
+  } catch (_: IOException) {
+    return null
+  } finally {
+    if (tempFile.exists()) {
+      tempFile.delete()
+    }
   }
 }
 

@@ -1,6 +1,7 @@
 package com.sd.lib.downloader
 
 import com.sd.lib.downloader.internal.DownloadStore
+import com.sd.lib.downloader.internal.copyAndReplaceAtomically
 import com.sd.lib.downloader.internal.urlToKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -67,5 +68,32 @@ class DownloadStoreTest {
     assertNull(store.takeFile(anotherSource, "bad.temp"))
     assertNull(store.takeFile(anotherSource, "../escape.exe"))
     assertTrue(anotherSource.exists())
+  }
+
+  @Test
+  fun `copyAndReplaceAtomically replaces target via temp file and preserves old target on failure`() {
+    val externalDir = tempFolder.newFolder("cross-mount-src")
+    val targetDir = tempFolder.newFolder("cross-mount-dst")
+    val destination = targetDir.resolve("bundle.apk").apply { writeText("old-valid") }
+
+    val missingSource = externalDir.resolve("missing.apk")
+    assertNull(
+      copyAndReplaceAtomically(
+        source = missingSource,
+        destination = destination,
+      )
+    )
+    assertEquals("old-valid", destination.readText())
+    assertEquals(listOf("bundle.apk"), targetDir.list()?.toList())
+
+    val newSource = externalDir.resolve("fresh.apk").apply { writeText("new-valid") }
+    val replaced = copyAndReplaceAtomically(
+      source = newSource,
+      destination = destination,
+    )
+    assertEquals(destination, replaced)
+    assertEquals("new-valid", destination.readText())
+    assertFalse(newSource.exists())
+    assertEquals(listOf("bundle.apk"), targetDir.list()?.toList())
   }
 }

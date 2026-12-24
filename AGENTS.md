@@ -32,7 +32,7 @@
 - **单向锁顺序**：只允许按 `DownloadStore._lock -> TaskCoordinator._lock` 的顺序嵌套获取锁（例如 `deleteTempFiles` 查询活跃键），`TaskCoordinator._lock` 锁内禁止调用 `DownloadStore` 或触发外部逻辑。
 - **单一终态裁决**：每个 `TaskSlot` 通过单一原子标记 `tryClaimTermination` 抢占终态，保证 `Success`、`Error`、`Cancelled` 严格互斥，且任务一旦被取消绝不再将临时文件提交为目标文件。
 - **事件严格保序**：任务协程必须以 `CoroutineStart.LAZY` 创建，先通过 `emitInitializedOnce` 发出 `Initialized` 事件后再调用 `job.start()`，取消路径同样先确保已发出 `Initialized` 再发出 `Cancelled`。
-- **取消重下文件串行化**：`cancel` 会立即将任务移出 `_activeTasks` 并登记到 `_teardownJobs`，同一 URL 紧接着发起新任务时必须先在 `NonCancellable` 下等待旧任务 `join()` 收尾完毕，再读写对应的临时文件。
+- **取消重下文件串行化**：`cancel` 会立即将任务移出 `_activeTasks`，仍在读写区间的任务保留在 `_inFlightIo` 中直至流关闭及延迟临时文件清理完成，同一 URL 紧接着发起新任务时必须先在 `NonCancellable` 下等待上一读写区间收尾完毕，再读写对应的临时文件。
 - **传输 SPI 与断点落盘分离**：公开的 `HttpTransport` 仅负责单次 HTTP 连接与响应流生命周期，`http`/`https` 地址合法性校验、断点续传协议（`Range` / `If-Range` / `206` / `200` / `416`）、`.etag.temp` 读写、截断检测与 `fd.sync()` 统一封装在内部执行层中，不向公开接口泄漏临时伴随文件。
 - **网络安全与断连线程约束**：`HttpUrlTransport` 必须使用系统默认 HTTPS 证书与主机名校验（禁止信任所有证书），跨域重定向（协议、主机或端口变化）时自动剥离 `Authorization`、`Proxy-Authorization` 与 `Cookie` 鉴权头；协程取消时通过 `Dispatchers.IO.dispatch` 异步执行 `connection.disconnect()`，避免阻塞调用方线程或触发 `NetworkOnMainThreadException`。
 - **URL 扩展名提取**：URL 映射文件名前先剥离 `#fragment` 与 `?query`，仅从路径末段提取长度 1~10 的字母数字扩展名。
@@ -45,7 +45,7 @@
 | 测试类 | 覆盖范围 |
 |---|---|
 | `DownloaderInitTest` | `Downloader.init` 首次/重复调用返回值、`initBlock` 异常回滚不残留、`init`/`dirname` 期间目录惰性不提前触发、目录返回 `null` 后恢复缓存，以及进程名 `cmdline` 回退与 `:` 转 `-` 路径消毒 |
-| `UrlFileNamerTest` | 带查询参数/锚点的 URL 扩展名提取、无后缀 REST 接口、域名根路径、保留 `.temp` 后缀过滤与中文路径解析 |
-| `DownloadStoreTest` | 工作区原子提交与伴随文件清理、`deleteTempFiles` 跳过活跃任务键、`takeFile` 移动文件及非法后缀/路径穿越拦截 |
-| `DownloaderArchitectureTest` | 跨 `dirname` 同 URL 隔离、取消后立即 `await` 重下不串旧取消结果、缓存瞬时命中下 `Initialized -> Success` 保序、`downloadInfoFlowOf` 进行中快照补发与 URL 过滤、落盘提交失败异常收敛与槽位清理、自定义 `HttpTransport` 自动继承 `Range`/`If-Range` 断点续传与统一非法 URL 拦截、`overwrite` 覆盖策略、跨目录并发上限与调用协程取消解耦 |
+| `UrlFileNamerTest` | 带查询参数/锚点的 URL 扩展名提取、无后缀 REST 接口、域名根路径、末尾 `/` 目录路径、保留 `.temp` 后缀过滤、中文路径解析与非 ASCII 扩展名过滤 |
+| `DownloadStoreTest` | 工作区原子提交与伴随文件清理、`deleteTempFiles` 跳过活跃任务键、`takeFile` 移动文件、跨挂载点临时文件原子替换及失败保旧与非法后缀/路径穿越拦截 |
+| `DownloaderArchitectureTest` | 跨 `dirname` 同 URL 隔离、取消后立即 `await` 重下不串旧取消结果、取消后立即 `deleteTempFiles` 收尾清理断点临时文件、并发取消下 `Progress` 不晚于 `Cancelled` 与缓存瞬时命中下 `Initialized -> Success` 保序、`downloadInfoFlowOf` 进行中快照补发与 URL 过滤、落盘提交失败异常收敛与槽位清理、自定义 `HttpTransport` 自动继承 `Range`/`If-Range` 断点续传与统一非法 URL 拦截、`overwrite` 覆盖策略、跨目录并发上限与调用协程取消解耦 |
 | `HttpUrlTransportAndTransferTest` | `206` 断点续传、远端 `ETag` 变更 `200` 全量重写、`416` 自动回退、同源/跨域 `302` 重定向鉴权头处理、非 `2xx` 状态码异常与消息包含状态码、`SSLException` 子类本地化映射、流式传输协程取消与响应提前断流完整性校验 |

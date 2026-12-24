@@ -91,6 +91,10 @@ internal class DownloadTaskRunner(
     }
   }
 
+  fun cleanupTempByKey(key: String) {
+    store.cleanupTempByKey(key)
+  }
+
   private fun tryReuseExistingFile(
     request: DownloadRequest,
     tryClaimCommit: () -> Boolean,

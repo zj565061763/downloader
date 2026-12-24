@@ -57,7 +57,7 @@ internal class DirectoryDownloader(
 
   override fun <T> downloadDir(block: DownloadDirScope.() -> T): T {
     return store.withLock {
-      DownloadDirScopeImpl(store, coordinator::occupiedKeys).block()
+      DownloadDirScopeImpl(store, coordinator::prepareTempCleanup).block()
     }
   }
 }

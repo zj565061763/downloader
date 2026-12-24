@@ -17,6 +17,12 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** 临时文件清理计划，区分需保护的读写中键与本次新增登记的收尾后延迟清理键 */
+internal class TempCleanupPlan(
+  val protectedKeys: Set<String>,
+  val newlyDeferredKeys: Set<String>,
+)
+
 /** 单个子目录的任务生命周期协调器，维护活跃任务表并保证事件严格保序与取消重下串行衔接 */
 internal class TaskCoordinator(
   private val dirname: String,
@@ -25,11 +31,11 @@ internal class TaskCoordinator(
   private val eventHub: DownloadEventHub,
   private val logger: DownloadLogger,
 ) {
-  /** 仅保护 [_activeTasks] 与 [_teardownJobs]，锁内禁止访问 [DownloadStore] 以保证单向锁顺序 */
+  /** 仅保护 [_activeTasks] 与 [_inFlightIo]，锁内禁止访问 [DownloadStore] 以保证单向锁顺序 */
   private val _lock = Any()
 
   private val _activeTasks = HashMap<String, TaskSlot>()
-  private val _teardownJobs = HashMap<String, Job>()
+  private val _inFlightIo = HashMap<String, TaskSlot>()
 
   /** 提交下载任务，成功入队或已在下载中返回 true，URL 为空返回 false */
   fun submit(request: DownloadRequest): Boolean {
@@ -69,7 +75,6 @@ internal class TaskCoordinator(
         return
       }
       _activeTasks.remove(url)
-      trackTeardownJobLocked(current.key, current.job)
       current
     }
     finalizeCancellation(slot)
@@ -85,7 +90,6 @@ internal class TaskCoordinator(
         val slot = iterator.next()
         if (slot.tryClaimTermination()) {
           iterator.remove()
-          trackTeardownJobLocked(slot.key, slot.job)
           claimed.add(slot)
         }
       }
@@ -108,18 +112,35 @@ internal class TaskCoordinator(
     }
   }
 
-  /** 返回当前仍在使用或收尾临时文件的所有 URL 摘要键集合 */
-  fun occupiedKeys(): Set<String> {
+  /** 返回当前必须保护的临时文件键集合，并将无活跃任务接管的收尾中键标记为收尾完成后自动删除 */
+  fun prepareTempCleanup(): TempCleanupPlan {
     synchronized(_lock) {
-      if (_activeTasks.isEmpty() && _teardownJobs.isEmpty()) {
-        return emptySet()
+      if (_activeTasks.isEmpty() && _inFlightIo.isEmpty()) {
+        return TempCleanupPlan(
+          protectedKeys = emptySet(),
+          newlyDeferredKeys = emptySet(),
+        )
       }
-      val keys = HashSet<String>(_activeTasks.size + _teardownJobs.size)
+      val activeKeys = HashSet<String>(_activeTasks.size)
       for (slot in _activeTasks.values) {
-        keys.add(slot.key)
+        activeKeys.add(slot.key)
       }
-      keys.addAll(_teardownJobs.keys)
-      return keys
+      val protectedKeys = HashSet<String>(activeKeys.size + _inFlightIo.size)
+      protectedKeys.addAll(activeKeys)
+      protectedKeys.addAll(_inFlightIo.keys)
+
+      var newlyDeferredKeys: MutableSet<String>? = null
+      for ((key, ioSlot) in _inFlightIo) {
+        if (key !in activeKeys && !ioSlot.cleanupTempOnIoExit) {
+          ioSlot.cleanupTempOnIoExit = true
+          val deferred = newlyDeferredKeys ?: HashSet<String>().also { newlyDeferredKeys = it }
+          deferred.add(key)
+        }
+      }
+      return TempCleanupPlan(
+        protectedKeys = protectedKeys,
+        newlyDeferredKeys = newlyDeferredKeys ?: emptySet(),
+      )
     }
   }
 
@@ -129,7 +150,6 @@ internal class TaskCoordinator(
         false
       } else {
         _activeTasks.remove(target.url)
-        trackTeardownJobLocked(target.key, target.job)
         true
       }
     }
@@ -141,18 +161,15 @@ internal class TaskCoordinator(
   private fun getOrCreateSlot(request: DownloadRequest): TaskSlot {
     val url = request.url
     val newSlot: TaskSlot
-    val previousTeardown: Job?
 
     synchronized(_lock) {
       val existing = _activeTasks[url]
       if (existing != null) {
         return existing
       }
-      val key = urlToKey(url)
-      previousTeardown = _teardownJobs[key]
-      newSlot = TaskSlot(url = url, key = key)
+      newSlot = TaskSlot(url = url, key = urlToKey(url))
       newSlot.job = scope.launch(start = CoroutineStart.LAZY) {
-        runSlot(newSlot, request, previousTeardown)
+        runSlot(newSlot, request)
       }
       _activeTasks[url] = newSlot
       logger.log(dirname) { "submit $url activeSize:${_activeTasks.size}" }
@@ -164,16 +181,13 @@ internal class TaskCoordinator(
     return newSlot
   }
 
-  /** 串行等待同 URL 上一次被取消任务的收尾后再执行本次下载，防止并发读写同一临时文件 */
+  /** 串行衔接同键任务的磁盘读写，确保被取消任务的流关闭与延迟清理完成后再允许新任务进入 */
   private suspend fun runSlot(
     slot: TaskSlot,
     request: DownloadRequest,
-    previousTeardown: Job?,
   ) {
-    if (previousTeardown != null) {
-      withContext(NonCancellable) {
-        previousTeardown.join()
-      }
+    if (!enterIo(slot)) {
+      return
     }
 
     var claimedByRunner = false
@@ -185,23 +199,73 @@ internal class TaskCoordinator(
       claimed
     }
 
-    try {
+    val outcome = try {
       val file = runner.execute(request, claimCommit) { progress ->
-        if (!slot.isTerminated) {
-          slot.activeInfo = progress
-          eventHub.emit(progress)
+        slot.emitProgressIfActive(progress, eventHub)
+      }
+      Result.success(file)
+    } catch (e: Throwable) {
+      if (!claimedByRunner && !slot.tryClaimTermination()) {
+        return
+      }
+      Result.failure(DownloadException.wrap(e))
+    } finally {
+      exitIo(slot)
+    }
+
+    removeActiveSlot(slot)
+    outcome.fold(
+      onSuccess = { file ->
+        slot.emitTerminal(DownloadInfo.Success(slot.url, file), eventHub)
+      },
+      onFailure = { error ->
+        slot.emitTerminal(DownloadInfo.Error(slot.url, DownloadException.wrap(error)), eventHub)
+      },
+    )
+    slot.complete(outcome)
+  }
+
+  private suspend fun enterIo(slot: TaskSlot): Boolean {
+    while (true) {
+      val previousIo = synchronized(_lock) {
+        if (slot.isTerminated) return false
+        val current = _inFlightIo[slot.key]
+        if (current == null) {
+          _inFlightIo[slot.key] = slot
+          return true
+        }
+        current.ioFinished
+      }
+      withContext(NonCancellable) {
+        previousIo.await()
+      }
+    }
+  }
+
+  private fun exitIo(slot: TaskSlot) {
+    val shouldCleanup = synchronized(_lock) {
+      if (!slot.cleanupTempOnIoExit) {
+        if (_inFlightIo[slot.key] === slot) {
+          _inFlightIo.remove(slot.key)
+        }
+        false
+      } else {
+        true
+      }
+    }
+    if (!shouldCleanup) {
+      slot.completeIo()
+      return
+    }
+    try {
+      runner.cleanupTempByKey(slot.key)
+    } finally {
+      synchronized(_lock) {
+        if (_inFlightIo[slot.key] === slot) {
+          _inFlightIo.remove(slot.key)
         }
       }
-      removeActiveSlot(slot)
-      eventHub.emit(DownloadInfo.Success(slot.url, file))
-      slot.complete(Result.success(file))
-    } catch (e: Throwable) {
-      if (claimedByRunner || slot.tryClaimTermination()) {
-        removeActiveSlot(slot)
-        val exception = DownloadException.wrap(e)
-        eventHub.emit(DownloadInfo.Error(slot.url, exception))
-        slot.complete(Result.failure(exception))
-      }
+      slot.completeIo()
     }
   }
 
@@ -214,23 +278,11 @@ internal class TaskCoordinator(
     }
   }
 
-  private fun trackTeardownJobLocked(key: String, job: Job) {
-    if (job.isCompleted) return
-    _teardownJobs[key] = job
-    job.invokeOnCompletion {
-      synchronized(_lock) {
-        if (_teardownJobs[key] === job) {
-          _teardownJobs.remove(key)
-        }
-      }
-    }
-  }
-
   private fun finalizeCancellation(slot: TaskSlot) {
     slot.emitInitializedOnce(eventHub)
     logger.log(dirname) { "cancel ${slot.url}" }
     slot.job.cancel()
-    eventHub.emit(DownloadInfo.Cancelled(slot.url))
+    slot.emitTerminal(DownloadInfo.Cancelled(slot.url), eventHub)
     slot.complete(Result.failure(DownloadExceptionCancellation()))
   }
 
@@ -246,20 +298,45 @@ internal class TaskCoordinator(
     val key: String,
   ) {
     private val _result = CompletableDeferred<Result<File>>()
-    private val _initializedEmitted = AtomicBoolean(false)
+    private val _ioFinished = CompletableDeferred<Unit>()
     private val _terminated = AtomicBoolean(false)
+    private var _initializedEmitted = false
 
     val result: Deferred<Result<File>> get() = _result
+    val ioFinished: Deferred<Unit> get() = _ioFinished
     val isTerminated: Boolean get() = _terminated.get()
+
+    /** 仅在 [TaskCoordinator._lock] 锁内读写 */
+    var cleanupTempOnIoExit = false
 
     @Volatile
     var activeInfo: ActiveDownloadInfo = DownloadInfo.Initialized(url)
+      private set
 
     lateinit var job: Job
 
     fun emitInitializedOnce(eventHub: DownloadEventHub) {
-      if (_initializedEmitted.compareAndSet(false, true)) {
-        eventHub.emit(DownloadInfo.Initialized(url))
+      synchronized(this) {
+        if (!_initializedEmitted) {
+          _initializedEmitted = true
+          eventHub.emit(DownloadInfo.Initialized(url))
+        }
+      }
+    }
+
+    fun emitProgressIfActive(progress: DownloadInfo.Progress, eventHub: DownloadEventHub) {
+      synchronized(this) {
+        if (_terminated.get()) return
+        emitInitializedOnce(eventHub)
+        activeInfo = progress
+        eventHub.emit(progress)
+      }
+    }
+
+    fun emitTerminal(info: DownloadInfo, eventHub: DownloadEventHub) {
+      synchronized(this) {
+        emitInitializedOnce(eventHub)
+        eventHub.emit(info)
       }
     }
 
@@ -269,6 +346,10 @@ internal class TaskCoordinator(
 
     fun complete(outcome: Result<File>) {
       _result.complete(outcome)
+    }
+
+    fun completeIo() {
+      _ioFinished.complete(Unit)
     }
   }
 }

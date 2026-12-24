@@ -1,6 +1,7 @@
 package com.sd.lib.downloader
 
 import com.sd.lib.downloader.internal.DownloadStore
+import com.sd.lib.downloader.internal.TempCleanupPlan
 import java.io.File
 
 /** 下载子目录的文件管理作用域 */
@@ -27,10 +28,14 @@ interface DownloadDirScope {
 
 internal class DownloadDirScopeImpl(
   private val store: DownloadStore,
-  private val activeKeysProvider: () -> Set<String>,
+  private val tempCleanupPlanProvider: () -> TempCleanupPlan,
 ) : DownloadDirScope {
   override fun deleteTempFiles(): Int {
-    return store.deleteTempFiles(activeKeysProvider())
+    val plan = tempCleanupPlanProvider()
+    return store.deleteTempFiles(
+      protectedKeys = plan.protectedKeys,
+      deferredCleanupKeys = plan.newlyDeferredKeys,
+    )
   }
 
   override fun deleteDownloadFiles(): Int {
