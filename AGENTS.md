@@ -54,6 +54,9 @@
 - **`dirname` 保持原始大小写不做归一化或磁盘探测**：`Downloader.dirname` 按调用方传入的名称原样区分实例（仅做 `trim` 与合法单层名称校验），不强制转换大小写以免破坏 Android 大小写敏感目录（如 `filesDir`）下的历史文件路径兼容性，亦不在 `dirname` 阶段访问磁盘探测大小写不敏感冲突以严守冷启动零 I/O 约束。
 - **强制请求 `Accept-Encoding: identity` 但不拦截响应 `Content-Encoding`**：请求头统一强制覆盖为 `Accept-Encoding: identity` 以避免动态传输压缩破坏原始字节流与 `Range` 偏移，但响应侧不拒绝携带 `Content-Encoding` 的响应，避免误伤对象存储（如 OSS/S3）配置了静态 `Content-Encoding` 元数据的文件原样下载。
 - **`cancel`/`cancelAll` 锁外发送取消事件不引入每 URL 事件排队锁**：`cancel` 与 `cancelAll` 在锁内移除活跃任务后于锁外依次发送 `Cancelled` 事件，严守锁内不触发外部事件分发的原则，不为 `cancelAll` 未返回期间并发抢发整批 `submit` 的苛刻时序引入额外同步锁或排队状态。
+- **`DownloadEventHub` 保持无界 `MutableSharedFlow` 保序广播**：使用单一 `MutableSharedFlow(extraBufferCapacity = Int.MAX_VALUE)` 严格保证 `Initialized -> Progress -> 终态` 保序且不丢终态事件（默认 `1%` 进度节流单任务最多约 100 条事件），不为显式开启 `Always` 且下游暂停消费的反模式引入可能丢终态的 `DROP_OLDEST` 或复杂多订阅者优先级队列。
+- **调试日志默认关闭且开启后输出完整 URL**：`isDebug` 默认为 `false`（生产默认零日志），开发者显式调用 `setDebug(true)` 旨在排查具体请求与鉴权参数问题，不对调试日志中的 URL 做摘要替换或参数裁剪以免丧失可调试性。
+- **`ProgressThrottler` 采用轻量 `Float` 近似节流**：进度事件仅用于 UI 刷新限流（下载完成始终以 `DownloadInfo.Success` 或 `await` 返回为准），保持现有 `Float` 百分比计算，不为消除微小二进制浮点舍入误差引入额外高精度运算。
 
 ## 测试覆盖对照
 
