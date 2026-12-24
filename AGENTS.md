@@ -1,0 +1,47 @@
+# AGENTS.md
+
+## 项目概览
+
+- `:lib` 是面向纯 Kotlin 协程设计的轻量级 Android 文件下载库（`namespace = com.sd.lib.downloader`，`minSdk = 21`）。
+- `:app` 是演示下载、挂起等待、取消与目录文件接管（`takeFile`）的示例工程。
+- `kotlinx-coroutines` 在 `:lib` 中声明为 `compileOnly`，发布时不强制传递协程版本，由宿主工程显式引入。
+
+## 构建与验证命令
+
+- 运行 `:lib` 单元测试与 Lint 检查：`./gradlew :lib:check`
+- 构建 `:lib` Release AAR 与 `:app` Debug 安装包：`./gradlew :lib:assembleRelease :app:assembleDebug`
+- 验证 `:app` Release R8 混淆构建：`./gradlew :app:assembleRelease -x :app:lintVitalRelease`（`app` 中 `lifecycle:2.9.3` 与 AGP `8.7.3` 自带 Lint 存在元数据兼容问题，验证混淆时跳过 `:app:lintVitalRelease`）
+
+## 架构分层与模块职责
+
+| 层级 | 文件 | 职责 |
+|---|---|---|
+| 门面与客户端容器 | `Downloader.kt`、`DownloaderClient.kt`、`DownloaderConfig.kt`、`DownloadRequest.kt`、`DownloadInfo.kt`、`DownloadDirScope.kt` | 定义按子目录隔离的下载器门面、可关闭的多实例容器、配置与请求模型、状态密封接口及目录文件管理作用域 |
+| 子目录编排与任务协调 | `internal/DirectoryDownloader.kt`、`internal/TaskCoordinator.kt`、`internal/DownloadEventHub.kt` | 组装单目录组件，管理活跃任务去重、终态原子抢占、取消后重下串行衔接，并通过 `MutableSharedFlow` 分发状态流 |
+| 执行流水线与断点协议 | `internal/DownloadTaskRunner.kt`、`internal/HttpTransferRunner.kt`、`internal/ProgressThrottler.kt` | 处理本地已完成文件复用、并发信号量申请、进度节流、`Range`/`If-Range` 断点续传协议、`Content-Length` 完整性校验与原子重命名落盘 |
+| 底层 HTTP 传输 SPI | `transport/HttpTransport.kt`、`transport/HttpUrlTransport.kt` | 抽象纯粹的单次 HTTP GET 请求与响应流消费；默认实现基于 `HttpURLConnection`，处理标准 TLS 校验、跨协议重定向与协程取消异步断连 |
+| 目录存储与命名 | `internal/DownloadStore.kt`、`internal/UrlFileNamer.kt`、`internal/DownloadLogger.kt` | 按子目录独立加锁管理目标文件与临时文件，剥离查询参数和锚点后提取安全扩展名并映射 MD5 文件名 |
+| 异常体系 | `exception/DownloadException.kt`、`exception/DownloadExceptionHttp.kt` | 提供统一以 `DownloadExceptionXXXX` 命名的异常层级与本地化错误描述 |
+
+## 核心实现约束
+
+- **子目录隔离**：每个 `dirname` 拥有独立的 `DirectoryDownloader`、`DownloadStore`、`TaskCoordinator` 与 `DownloadEventHub`，同一 `DownloaderClient` 下的各子目录仅共享协程作用域与 `Semaphore` 总并发上限。
+- **单向锁顺序**：只允许按 `DownloadStore._lock -> TaskCoordinator._lock` 的顺序嵌套获取锁（例如 `deleteTempFiles` 查询活跃键），`TaskCoordinator._lock` 锁内禁止调用 `DownloadStore` 或触发外部逻辑。
+- **单一终态裁决**：每个 `TaskSlot` 通过单一原子标记 `tryClaimTermination` 抢占终态，保证 `Success`、`Error`、`Cancelled` 严格互斥，且任务一旦被取消绝不再将临时文件提交为目标文件。
+- **事件严格保序**：任务协程必须以 `CoroutineStart.LAZY` 创建，先通过 `emitInitializedOnce` 发出 `Initialized` 事件后再调用 `job.start()`，取消路径同样先确保已发出 `Initialized` 再发出 `Cancelled`。
+- **取消重下文件串行化**：`cancel` 会立即将任务移出 `_activeTasks` 并登记到 `_teardownJobs`，同一 URL 紧接着发起新任务时必须先在 `NonCancellable` 下等待旧任务 `join()` 收尾完毕，再读写对应的临时文件。
+- **传输 SPI 与断点落盘分离**：公开的 `HttpTransport` 仅负责单次 HTTP 连接与响应流生命周期，断点续传协议（`Range` / `If-Range` / `206` / `200` / `416`）、`.etag.temp` 读写、截断检测与 `fd.sync()` 统一封装在内部 `HttpTransferRunner` 中，不向公开接口泄漏临时伴随文件。
+- **网络安全与断连线程约束**：`HttpUrlTransport` 必须使用系统默认 HTTPS 证书与主机名校验（禁止信任所有证书），协程取消时通过 `Dispatchers.IO.dispatch` 异步执行 `connection.disconnect()`，避免阻塞调用方线程或触发 `NetworkOnMainThreadException`。
+- **URL 扩展名提取**：URL 映射文件名前先剥离 `#fragment` 与 `?query`，仅从路径末段提取长度 1~10 的字母数字扩展名。
+- **保留临时后缀**：`temp` 为保留扩展名（主临时文件 `<md5>.temp` 与断点校验伴随文件 `<md5>.etag.temp` 共用），目标下载文件与 `takeFile` 均禁止使用 `temp` 后缀。
+- **纯 Kotlin API 风格**：对外保持纯 Kotlin 惯用写法（`data class` 默认参数、`Duration`、`Flow`、`Result`、`fun interface`），不引入 `Builder`、传统回调注册接口或 `@Jvm*` 注解。
+- **异常命名规范**：所有下载异常子类统一以 `DownloadExceptionXXXX` 前缀命名。
+
+## 测试覆盖对照
+
+| 测试类 | 覆盖范围 |
+|---|---|
+| `UrlFileNamerTest` | 带查询参数/锚点的 URL 扩展名提取、无后缀 REST 接口、域名根路径、保留 `.temp` 后缀过滤与中文路径解析 |
+| `DownloadStoreTest` | 工作区原子提交与伴随文件清理、`deleteTempFiles` 跳过活跃任务键、`takeFile` 移动文件及非法后缀/路径穿越拦截 |
+| `DownloaderArchitectureTest` | 跨 `dirname` 同 URL 隔离、取消后立即 `await` 重下不串旧取消结果、缓存瞬时命中下 `Initialized -> Success` 保序、自定义 `HttpTransport` 自动继承 `Range`/`If-Range` 断点续传、`overwrite` 覆盖策略、跨目录并发上限与调用协程取消解耦 |
+| `HttpUrlTransportAndTransferTest` | `206` 断点续传、远端 `ETag` 变更 `200` 全量重写、`416` 自动回退、`302` 重定向、非 `2xx` 状态码异常、流式传输协程取消与响应提前断流完整性校验 |
