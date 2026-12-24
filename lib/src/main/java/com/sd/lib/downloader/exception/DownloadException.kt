@@ -40,21 +40,14 @@ open class DownloadException(
 
 /** 下载地址为空或格式非法 */
 class DownloadExceptionIllegalUrl private constructor(
+  private val messageResId: Int,
   message: String?,
   cause: Throwable?,
-  private val isEmptyUrl: Boolean,
 ) : DownloadException(message, cause) {
-  internal val messageResId: Int
-    get() = if (isEmptyUrl) {
-      R.string.lib_downloader_exception_empty_url
-    } else {
-      R.string.lib_downloader_exception_illegal_url
-    }
-
   constructor(
     message: String? = null,
     cause: Throwable? = null,
-  ) : this(message, cause, false)
+  ) : this(R.string.lib_downloader_exception_illegal_url, message, cause)
 
   override fun formatMessage(context: Context): String {
     return context.getString(messageResId)
@@ -62,16 +55,15 @@ class DownloadExceptionIllegalUrl private constructor(
 
   companion object {
     internal fun emptyUrl(): DownloadExceptionIllegalUrl {
-      return DownloadExceptionIllegalUrl("url is blank", null, true)
+      return DownloadExceptionIllegalUrl(R.string.lib_downloader_exception_empty_url, "url is blank", null)
     }
   }
 }
 
 /** 自定义保存文件名非法（如空白、含路径分隔符或使用保留临时扩展名） */
-class DownloadExceptionIllegalFileName(
-  message: String? = null,
-  cause: Throwable? = null,
-) : DownloadException(message, cause) {
+class DownloadExceptionIllegalFileName internal constructor(
+  message: String,
+) : DownloadException(message) {
   override fun formatMessage(context: Context): String {
     return context.getString(R.string.lib_downloader_exception_illegal_file_name)
   }

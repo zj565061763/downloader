@@ -32,15 +32,13 @@ internal class DownloaderRuntime(
   private val _logger = DownloadLogger(settings.isDebug)
   private val _transferRunner = HttpTransferRunner(settings.transport)
 
-  private val _downloaders = ConcurrentHashMap<String, DirectoryDownloader>()
+  private val _downloaderMap = ConcurrentHashMap<String, DirectoryDownloader>()
 
-  fun dirname(name: String = DEFAULT_DIRNAME): Downloader {
+  fun dirname(name: String): Downloader {
     val normalized = normalizeDirname(name)
-    _downloaders[normalized]?.also { existing ->
-      return existing
-    }
+    _downloaderMap[normalized]?.also { return it }
     val created = createDirectoryDownloader(normalized)
-    return _downloaders.putIfAbsent(normalized, created) ?: created
+    return _downloaderMap.putIfAbsent(normalized, created) ?: created
   }
 
   private fun createDirectoryDownloader(dirname: String): DirectoryDownloader {

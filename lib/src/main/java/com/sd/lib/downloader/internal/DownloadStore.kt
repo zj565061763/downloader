@@ -10,8 +10,6 @@ internal class DownloadStore(
 ) {
   private val _lock = Any()
 
-  constructor(directory: File) : this({ directory })
-
   /** 单次下载任务对应的工作文件集合 */
   class Workspace(
     val targetFile: File,
@@ -120,7 +118,7 @@ internal class DownloadStore(
   /** 删除不属于 [protectedKeys] 的临时文件并计入 [deferredCleanupKeys] 中待收尾删除的主临时文件，返回清理的主临时文件个数 */
   fun deleteTempFiles(
     protectedKeys: Set<String>,
-    deferredCleanupKeys: Set<String> = emptySet(),
+    deferredCleanupKeys: Set<String>,
   ): Int {
     synchronized(_lock) {
       val dir = resolveExistingDirectoryLocked() ?: return 0
@@ -156,7 +154,7 @@ internal class DownloadStore(
   }
 
   /** 删除当前目录下满足 [predicate] 的已完成非临时文件，返回删除个数 */
-  fun deleteDownloadFiles(predicate: (File) -> Boolean = { true }): Int {
+  fun deleteDownloadFiles(predicate: (File) -> Boolean): Int {
     synchronized(_lock) {
       val dir = resolveExistingDirectoryLocked() ?: return 0
       val files = dir.listFiles() ?: return 0

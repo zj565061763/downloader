@@ -3,6 +3,7 @@ package com.sd.lib.downloader
 import com.sd.lib.downloader.exception.DownloadExceptionIllegalFileName
 import com.sd.lib.downloader.internal.extractUrlExtension
 import com.sd.lib.downloader.internal.resolveTargetFileName
+import com.sd.lib.downloader.internal.urlToKey
 import com.sd.lib.downloader.internal.urlToTargetFileName
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -54,9 +55,10 @@ class UrlFileNamerTest {
   @Test
   fun `resolveTargetFileName honors valid custom fileName and rejects illegal names`() {
     val url = "https://example.com/video/stream?id=1"
-    assertEquals(urlToTargetFileName(url), resolveTargetFileName(url = url, customFileName = null))
-    assertEquals("E002_1.mp4", resolveTargetFileName(url = url, customFileName = "E002_1.mp4"))
-    assertEquals("成绩单_2026", resolveTargetFileName(url = url, customFileName = "成绩单_2026"))
+    val key = urlToKey(url)
+    assertEquals(urlToTargetFileName(url), resolveTargetFileName(url = url, key = key, customFileName = null))
+    assertEquals("E002_1.mp4", resolveTargetFileName(url = url, key = key, customFileName = "E002_1.mp4"))
+    assertEquals("成绩单_2026", resolveTargetFileName(url = url, key = key, customFileName = "成绩单_2026"))
 
     val illegalNames = listOf(
       "",
@@ -81,7 +83,7 @@ class UrlFileNamerTest {
     )
     for (badName in illegalNames) {
       assertThrows(DownloadExceptionIllegalFileName::class.java) {
-        resolveTargetFileName(url = url, customFileName = badName)
+        resolveTargetFileName(url = url, key = key, customFileName = badName)
       }
     }
   }

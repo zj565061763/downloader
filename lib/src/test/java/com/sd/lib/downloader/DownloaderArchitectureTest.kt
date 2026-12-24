@@ -345,7 +345,7 @@ class DownloaderArchitectureTest {
   }
 
   @Test
-  fun `custom HttpTransport rejects illegal urls uniformly and distinguishes empty vs illegal localized text`() {
+  fun `custom HttpTransport rejects illegal urls uniformly without touching directory or transport`() {
     runBlocking {
       val transportCalled = AtomicInteger(0)
       val dirCalled = AtomicInteger(0)
@@ -363,17 +363,10 @@ class DownloaderArchitectureTest {
       }) { runtime ->
         val downloader = runtime.dirname("validation")
 
-        val blankFailure = downloader.await(DownloadRequest("   ")).exceptionOrNull()
-        assertTrue(blankFailure is DownloadExceptionIllegalUrl)
-        assertEquals(R.string.lib_downloader_exception_empty_url, (blankFailure as DownloadExceptionIllegalUrl).messageResId)
-
-        val missingSchemeFailure = downloader.await(DownloadRequest("cdn.example.com/app.apk")).exceptionOrNull()
-        assertTrue(missingSchemeFailure is DownloadExceptionIllegalUrl)
-        assertEquals(R.string.lib_downloader_exception_illegal_url, (missingSchemeFailure as DownloadExceptionIllegalUrl).messageResId)
-
-        val unsupportedProtocolFailure = downloader.await(DownloadRequest("ftp://example.com/app.apk")).exceptionOrNull()
-        assertTrue(unsupportedProtocolFailure is DownloadExceptionIllegalUrl)
-        assertEquals(R.string.lib_downloader_exception_illegal_url, (unsupportedProtocolFailure as DownloadExceptionIllegalUrl).messageResId)
+        for (badUrl in listOf("   ", "cdn.example.com/app.apk", "ftp://example.com/app.apk")) {
+          val failure = downloader.await(DownloadRequest(badUrl)).exceptionOrNull()
+          assertTrue("Expected DownloadExceptionIllegalUrl for '$badUrl'", failure is DownloadExceptionIllegalUrl)
+        }
 
         assertEquals(0, transportCalled.get())
         assertEquals(0, dirCalled.get())

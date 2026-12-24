@@ -33,7 +33,7 @@ internal fun parseHttpUrl(rawUrl: String): URL {
 /** 解析目标保存文件名，[customFileName] 为 null 时复用摘要键 [key] 按 [url] 默认规则生成，非 null 但非法时抛出 [DownloadExceptionIllegalFileName] */
 internal fun resolveTargetFileName(
   url: String,
-  key: String = urlToKey(url),
+  key: String,
   customFileName: String?,
 ): String {
   if (customFileName == null) {

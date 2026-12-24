@@ -19,7 +19,8 @@ class DownloadStoreTest {
 
   @Test
   fun `commitWorkspace renames temp to target and deletes etag sidecar`() {
-    val store = DownloadStore(tempFolder.newFolder("apk"))
+    val dir = tempFolder.newFolder("apk")
+    val store = DownloadStore { dir }
     val url = "https://example.com/app.apk"
     val workspace = checkNotNull(store.prepareUrlWorkspace(url))
 
@@ -46,7 +47,8 @@ class DownloadStoreTest {
 
   @Test
   fun `deleteTempFiles skips active keys and cleans inactive sidecar without double counting`() {
-    val store = DownloadStore(tempFolder.newFolder("cache"))
+    val dir = tempFolder.newFolder("cache")
+    val store = DownloadStore { dir }
     val activeUrl = "https://example.com/active.bin"
     val staleUrl = "https://example.com/stale.bin"
 
@@ -58,7 +60,10 @@ class DownloadStoreTest {
     staleWs.tempFile.writeText("stale")
     staleWs.etagFile.writeText("\"e2\"")
 
-    val deleted = store.deleteTempFiles(setOf(urlToKey(activeUrl)))
+    val deleted = store.deleteTempFiles(
+      protectedKeys = setOf(urlToKey(activeUrl)),
+      deferredCleanupKeys = emptySet(),
+    )
     assertEquals(1, deleted)
     assertTrue(activeWs.tempFile.exists())
     assertTrue(activeWs.etagFile.exists())
@@ -69,7 +74,8 @@ class DownloadStoreTest {
   @Test
   fun `takeFile moves normal file and rejects temp or path traversal`() {
     val externalDir = tempFolder.newFolder("external")
-    val store = DownloadStore(tempFolder.newFolder("exe"))
+    val dir = tempFolder.newFolder("exe")
+    val store = DownloadStore { dir }
 
     val normalSource = externalDir.resolve("raw.bin").apply { writeText("payload") }
     val moved = store.takeFile(normalSource, "setup.exe")
@@ -113,11 +119,12 @@ class DownloadStoreTest {
 
   @Test
   fun `listDownloadFiles excludes temp files and deleteDownloadFiles supports predicate and exceptUrl`() {
-    val nonExistentStore = DownloadStore(tempFolder.root.resolve("not-created-yet"))
+    val nonExistentDir = tempFolder.root.resolve("not-created-yet")
+    val nonExistentStore = DownloadStore { nonExistentDir }
     assertTrue(nonExistentStore.listDownloadFiles().isEmpty())
 
     val dir = tempFolder.newFolder("videos")
-    val store = DownloadStore(dir)
+    val store = DownloadStore { dir }
     val defaultUrl = "https://example.com/default.mp4"
     val defaultWs = checkNotNull(store.prepareUrlWorkspace(defaultUrl))
     defaultWs.tempFile.writeText("default-video")

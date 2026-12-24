@@ -13,7 +13,7 @@ open class DownloadExceptionHttp(
   message: String? = null,
   cause: Throwable? = null,
 ) : DownloadException(message, cause) {
-  internal val causeResId: Int?
+  private val _causeResId: Int?
     get() = when (cause) {
       is ConnectException -> R.string.lib_downloader_exception_http_connect
       is SocketException -> R.string.lib_downloader_exception_http_socket
@@ -24,11 +24,11 @@ open class DownloadExceptionHttp(
     }
 
   override fun formatMessage(context: Context): String? {
-    return if (causeResId != null) "" else super.formatMessage(context)
+    return if (_causeResId != null) "" else super.formatMessage(context)
   }
 
   override fun formatCause(context: Context): String {
-    val resId = causeResId
+    val resId = _causeResId
     return if (resId != null) context.getString(resId) else super.formatCause(context)
   }
 }

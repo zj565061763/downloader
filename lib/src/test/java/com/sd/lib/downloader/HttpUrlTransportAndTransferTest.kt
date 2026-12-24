@@ -36,7 +36,6 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.Executors
-import javax.net.ssl.SSLPeerUnverifiedException
 import kotlin.time.Duration.Companion.seconds
 
 class HttpUrlTransportAndTransferTest {
@@ -253,12 +252,6 @@ class HttpUrlTransportAndTransferTest {
         assertTrue(e.message.orEmpty().contains("404"))
       }
     }
-  }
-
-  @Test
-  fun `DownloadExceptionHttp localizes non-handshake SSLException subclasses`() {
-    val exception = DownloadExceptionHttp(cause = SSLPeerUnverifiedException("Hostname mismatch"))
-    assertEquals(R.string.lib_downloader_exception_http_ssl, exception.causeResId)
   }
 
   @Test

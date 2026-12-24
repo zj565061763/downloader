@@ -42,21 +42,13 @@ internal fun sanitizeProcessDirName(processName: String?): String? {
 
 /** 获取当前进程名，系统服务调用失败或为空时回退读取 /proc/self/cmdline */
 private fun Context.currentProcessName(): String? {
-  return resolveProcessName(
-    systemProvider = { processNameFromSystem() },
-    cmdlineProvider = { File("/proc/self/cmdline").readText() },
-  )
-}
-
-internal fun resolveProcessName(
-  systemProvider: () -> String?,
-  cmdlineProvider: () -> String,
-): String? {
-  val fromSystem = runCatching { systemProvider() }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+  val fromSystem = runCatching { processNameFromSystem() }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
   if (fromSystem != null) {
     return fromSystem
   }
-  return runCatching { parseCmdlineProcessName(cmdlineProvider()) }.getOrNull()
+  return runCatching {
+    parseCmdlineProcessName(File("/proc/self/cmdline").readText())
+  }.getOrNull()
 }
 
 internal fun parseCmdlineProcessName(cmdline: String): String? {

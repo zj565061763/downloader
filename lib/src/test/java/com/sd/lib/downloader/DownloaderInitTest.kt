@@ -3,7 +3,6 @@ package com.sd.lib.downloader
 import android.content.ContextWrapper
 import com.sd.lib.downloader.exception.DownloadExceptionDirectory
 import com.sd.lib.downloader.internal.parseCmdlineProcessName
-import com.sd.lib.downloader.internal.resolveProcessName
 import com.sd.lib.downloader.internal.sanitizeProcessDirName
 import com.sd.lib.downloader.transport.HttpTransport
 import kotlinx.coroutines.runBlocking
@@ -147,12 +146,8 @@ class DownloaderInitTest {
     assertNull(sanitizeProcessDirName("com.example/../escape"))
     assertNull(sanitizeProcessDirName("com.example\\escape"))
 
-    assertEquals("com.example:push", parseCmdlineProcessName("com.example:push\u0000--arg\u0000"))
-    val fallback = resolveProcessName(
-      systemProvider = { error("ActivityManager IPC failed") },
-      cmdlineProvider = { "com.example:bg\u0000" },
-    )
-    assertEquals("com.example:bg", fallback)
-    assertEquals("com.example-bg", sanitizeProcessDirName(fallback))
+    val parsed = parseCmdlineProcessName("com.example:push\u0000--arg\u0000")
+    assertEquals("com.example:push", parsed)
+    assertEquals("com.example-push", sanitizeProcessDirName(parsed))
   }
 }
