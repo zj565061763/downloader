@@ -13,7 +13,9 @@ import com.sd.lib.downloader.transport.HttpTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -22,9 +24,11 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -35,6 +39,9 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class DownloaderArchitectureTest {
@@ -281,31 +288,65 @@ class DownloaderArchitectureTest {
   @Test
   fun `cancelOnCoroutineCancellation controls whether background download survives caller cancellation`() {
     runBlocking {
-      val started = CompletableDeferred<Unit>()
-      val releaseFinish = CompletableDeferred<Unit>()
+      val surviveUrl = "https://example.com/movie-survive.mp4"
+      val linkedCancelUrl = "https://example.com/movie-linked-cancel.mp4"
+      val surviveStarted = CompletableDeferred<Unit>()
+      val releaseSurvive = CompletableDeferred<Unit>()
+      val linkedStarted = CompletableDeferred<Unit>()
+      val linkedExited = CompletableDeferred<Unit>()
       val root = tempFolder.newFolder("root")
 
       withTestRuntime({
         setDirectory { root }
-        setTransport { _, block ->
-          started.complete(Unit)
-          releaseFinish.await()
-          block(FakeHttpResponse(200, "done".toByteArray()))
+        setTransport { request, block ->
+          if (request.url == surviveUrl) {
+            surviveStarted.complete(Unit)
+            releaseSurvive.await()
+            block(FakeHttpResponse(200, "done".toByteArray()))
+          } else {
+            try {
+              linkedStarted.complete(Unit)
+              awaitCancellation()
+            } finally {
+              linkedExited.complete(Unit)
+            }
+          }
         }
       }) { runtime ->
         val downloader = runtime.dirname("bg")
-        val url = "https://example.com/movie.mp4"
 
-        val callerJob = launch {
-          downloader.await(DownloadRequest(url), false)
+        // cancelOnCoroutineCancellation = false 时，调用协程取消不影响后台任务继续完成
+        val surviveCaller = launch {
+          downloader.await(DownloadRequest(surviveUrl), false)
         }
-        started.await()
-        callerJob.cancelAndJoin()
+        surviveStarted.await()
+        surviveCaller.cancelAndJoin()
 
-        assertTrue(downloader.hasTask(url))
-        releaseFinish.complete(Unit)
-        val joinedFile = downloader.await(DownloadRequest(url)).getOrThrow()
+        assertTrue(downloader.hasTask(surviveUrl))
+        releaseSurvive.complete(Unit)
+        val joinedFile = downloader.await(DownloadRequest(surviveUrl)).getOrThrow()
         assertEquals("done", joinedFile.readText())
+
+        // cancelOnCoroutineCancellation = true 时，调用协程取消联动取消下载任务且不落盘目标文件
+        val linkedEvents = CopyOnWriteArrayList<DownloadInfo>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+          downloader.downloadInfoFlowOf(linkedCancelUrl).collect { linkedEvents.add(it) }
+        }
+        val linkedCaller = launch {
+          downloader.await(DownloadRequest(linkedCancelUrl), true)
+        }
+        linkedStarted.await()
+        linkedCaller.cancelAndJoin()
+        linkedExited.await()
+        yield()
+        collector.cancelAndJoin()
+
+        assertFalse(downloader.hasTask(linkedCancelUrl))
+        assertEquals(
+          listOf(DownloadInfo.Initialized(linkedCancelUrl), DownloadInfo.Cancelled(linkedCancelUrl)),
+          linkedEvents,
+        )
+        assertNull(downloader.getDownloadFile(linkedCancelUrl))
       }
     }
   }
@@ -654,6 +695,70 @@ class DownloaderArchitectureTest {
           }
         }
         assertTrue(root.resolve("cancel-before-commit").list().isNullOrEmpty())
+      }
+    }
+  }
+
+  @Test
+  fun `cancel while waiting for directory lock before commit cancels task and preserves existing file`() {
+    runBlocking {
+      withTimeout(5_000L) {
+        val root = tempFolder.newFolder("root")
+        val url = "https://example.com/lock-wait.apk"
+        val readyForLock = CompletableDeferred<Unit>()
+        val lockAcquired = CompletableDeferred<Unit>()
+        val transferExiting = CompletableDeferred<Unit>()
+        val releaseDirLock = CountDownLatch(1)
+        val shouldBlockCommit = AtomicBoolean(false)
+
+        withTestRuntime({
+          setDirectory { root }
+          setTransport { _, block ->
+            val payload = if (shouldBlockCommit.get()) "new-overwritten" else "old-preserved"
+            block(FakeHttpResponse(200, payload.toByteArray()))
+            if (shouldBlockCommit.get()) {
+              readyForLock.complete(Unit)
+              lockAcquired.await()
+              transferExiting.complete(Unit)
+            }
+          }
+        }) { runtime ->
+          val downloader = runtime.dirname("lock-cancel")
+          val initialFile = downloader.await(DownloadRequest(url)).getOrThrow()
+          assertEquals("old-preserved", initialFile.readText())
+
+          shouldBlockCommit.set(true)
+          val overwriteCall = async {
+            downloader.await(DownloadRequest(url = url, overwrite = true, preferBreakpoint = false))
+          }
+          readyForLock.await()
+
+          val lockHolder = launch(Dispatchers.IO) {
+            downloader.downloadDir {
+              lockAcquired.complete(Unit)
+              releaseDirLock.await(5, TimeUnit.SECONDS)
+            }
+          }
+
+          transferExiting.await()
+          // 让下载协程从 transfer 返回并进入 store.withLock 等待目录锁
+          delay(30L)
+
+          downloader.cancel(url)
+          assertFalse(downloader.hasTask(url))
+
+          releaseDirLock.countDown()
+          lockHolder.join()
+
+          val result = overwriteCall.await()
+          assertTrue(result.exceptionOrNull() is DownloadExceptionCancellation)
+          withTimeout(2_000L) {
+            while (root.resolve("lock-cancel").list().orEmpty().size != 1) {
+              delay(10L)
+            }
+          }
+          assertEquals("old-preserved", initialFile.readText())
+        }
       }
     }
   }

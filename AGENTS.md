@@ -61,6 +61,7 @@
 - **`parseHttpUrl` 仅做轻量协议与非空主机预检**：入口与重定向 URL 校验依托 `java.net.URL` 仅检查 `http`/`https` 协议及非空 `host`，深层主机名与端口合法性交由底层传输建连处理，不引入严格 `URI` 或复杂主机名解析以免误伤未编码中文路径、特殊查询参数或含下划线的内网主机地址。
 - **`DownloadRequest.headers` 不做入队防御性深拷贝**：`DownloadRequest` 为不可变 `data class` 且 `headers` 声明为只读 `Map`，不为调用方提交异步请求后原地篡改外部 `MutableMap` 的反模式增加入队拷贝开销。
 - **不默认注入 `Cache-Control: no-cache` 或设置 `useCaches = false`**：`DownloadRequest.overwrite` 仅控制下载器本地目标文件的复用与覆盖，而显式注入 `Cache-Control: no-cache` 或设置 `HttpURLConnection.useCaches = false`（底层同样自动发送 `Cache-Control: no-cache` 请求头）会穿透 CDN 与代理缓存策略，调用方若挂载了全局 `HttpResponseCache` 且需强制刷新可通过 `DownloadRequest.headers` 按需传入 `Cache-Control`。
+- **本地文件流 `.use` 关闭不拆解包裹 `runFileIo`**：`FileOutputStream` 与 `RandomAccessFile` 无用户态缓冲，写入与刷盘错误已由 `runFileIo` 同步捕获，保持标准 `.use` 简洁关闭，不为本地 `close(fd)` 单独抛 `IOException` 的假想场景拆解手写 `try/finally`（亦避免外层包裹 `runFileIo` 误捕网络流读取异常）。
 
 ## 测试覆盖对照
 
@@ -69,5 +70,5 @@
 | `DownloaderInitTest` | `Downloader.init` 首次/重复调用返回值、`initBlock` 异常回滚不残留、`init`/`dirname` 期间目录惰性不提前触发、目录返回 `null` 后恢复缓存，以及进程名 `cmdline` 回退与 `:` 转 `-` 路径消毒 |
 | `UrlFileNamerTest` | 带查询参数/锚点的 URL 扩展名提取、无后缀 REST 接口、域名根路径、末尾 `/` 目录路径、保留 `.temp` 后缀过滤、中文路径解析、非 ASCII 扩展名过滤，以及自定义 `fileName` 合法解析与非法名称拦截 |
 | `DownloadStoreTest` | 工作区原子覆盖/不覆盖提交与缺失保旧及伴随文件清理、目录与文件同名冲突保护、`deleteTempFiles` 跳过活跃任务键与 `.temp` 子目录、`listDownloadFiles` 已完成文件枚举与临时文件/子目录过滤、带谓词 `deleteDownloadFiles` 与 `deleteDownloadFilesExcept`、`takeFile` 移动文件、跨挂载点临时文件原子替换及失败保旧与非法后缀/路径穿越拦截 |
-| `DownloaderArchitectureTest` | 跨 `dirname` 同 URL 隔离、取消后立即 `await` 重下不串旧取消结果、取消后立即 `deleteTempFiles` 收尾清理断点临时文件、传输刚结束提交前取消自动清理非断点临时文件、并发取消下 `Progress` 不晚于 `Cancelled` 与缓存瞬时命中下 `Initialized -> Success` 保序、`downloadInfoFlowOf` 进行中快照补发与防进度倒退去重及 URL 过滤、落盘提交失败异常收敛与槽位清理、自定义 `HttpTransport` 自动继承 `Range`/`If-Range` 断点续传与统一非法 URL 拦截、自定义 `fileName` 直接落盘与跨 URL 缓存复用及并发同名不覆盖、非法自定义 `fileName` 零 I/O 统一拦截、`DownloadException.getDesc` 免混淆可读输出、`overwrite` 覆盖策略、跨目录并发上限、已取消协程调用 `await` 零副作用快速失败与调用协程取消解耦 |
+| `DownloaderArchitectureTest` | 跨 `dirname` 同 URL 隔离、取消后立即 `await` 重下不串旧取消结果、取消后立即 `deleteTempFiles` 收尾清理断点临时文件、传输刚结束或等待目录锁提交前取消拦截落盘并清理非断点临时文件、并发取消下 `Progress` 不晚于 `Cancelled` 与缓存瞬时命中下 `Initialized -> Success` 保序、`downloadInfoFlowOf` 进行中快照补发与防进度倒退去重及 URL 过滤、落盘提交失败异常收敛与槽位清理、自定义 `HttpTransport` 自动继承 `Range`/`If-Range` 断点续传与统一非法 URL 拦截、自定义 `fileName` 直接落盘与跨 URL 缓存复用及并发同名不覆盖、非法自定义 `fileName` 零 I/O 统一拦截、`DownloadException.getDesc` 免混淆可读输出、`overwrite` 覆盖策略、跨目录并发上限、已取消协程调用 `await` 零副作用快速失败与调用协程取消解耦及联动取消 |
 | `HttpUrlTransportAndTransferTest` | `206` 断点续传、请求期间临时文件被清理回退、`Content-Range` 校验及合法子区间回退全量下载、仅使用强 `ETag` 续传并忽略弱 `ETag`/`Last-Modified` 防版本拼接、远端 `ETag` 变更 `200` 全量重写及截断前异常保旧 `ETag`、`416` 自动回退、同源/跨域 `302` 重定向鉴权头处理与强制 `Accept-Encoding: identity` 保护、非 `2xx` 状态码异常与消息包含状态码、本地文件写入异常与 `DownloadExceptionHttp` 区分、流式传输协程取消与响应提前断流完整性校验 |

@@ -84,18 +84,21 @@ internal class DownloadTaskRunner(
         throw DownloadException.wrap(e)
       }
 
-      // 4. 抢占终态提交权并将临时文件原子重命名为目标文件
-      if (!currentCoroutineContext().isActive || !tryClaimCommit()) {
-        cleanupTempIfNotBreakpoint(request, workspace)
-        throw CancellationException("Task cancelled before file commit")
-      }
-      if (!workspace.tempFile.isFile) {
-        cleanupTempIfNotBreakpoint(request, workspace)
-        throw DownloadExceptionTempFileNotFound()
-      }
-      if (!store.commitWorkspace(workspace, request.overwrite)) {
-        cleanupTempIfNotBreakpoint(request, workspace)
-        throw DownloadExceptionRenameFile()
+      // 4. 在目录锁内抢占终态提交权并将临时文件原子重命名为目标文件
+      val coroutineContext = currentCoroutineContext()
+      store.withLock {
+        if (!coroutineContext.isActive || !tryClaimCommit()) {
+          cleanupTempIfNotBreakpoint(request, workspace)
+          throw CancellationException("Task cancelled before file commit")
+        }
+        if (!workspace.tempFile.isFile) {
+          cleanupTempIfNotBreakpoint(request, workspace)
+          throw DownloadExceptionTempFileNotFound()
+        }
+        if (!store.commitWorkspace(workspace, request.overwrite)) {
+          cleanupTempIfNotBreakpoint(request, workspace)
+          throw DownloadExceptionRenameFile()
+        }
       }
       workspace.targetFile
     }
@@ -111,11 +114,13 @@ internal class DownloadTaskRunner(
     tryClaimCommit: () -> Boolean,
   ): File? {
     if (overwrite) return null
-    val cachedFile = store.existingNamedFile(targetFileName) ?: return null
-    if (!tryClaimCommit()) {
-      throw CancellationException("Task cancelled before cache hit commit")
+    return store.withLock {
+      val cachedFile = store.existingNamedFile(targetFileName) ?: return@withLock null
+      if (!tryClaimCommit()) {
+        throw CancellationException("Task cancelled before cache hit commit")
+      }
+      cachedFile
     }
-    return cachedFile
   }
 
   private fun cleanupTempIfNotBreakpoint(
