@@ -184,7 +184,11 @@ class DownloaderArchitectureTest {
               FakeHttpResponse(
                 206,
                 remaining,
-                mapOf("ETag" to etag, "Content-Length" to remaining.size.toString()),
+                mapOf(
+                  "ETag" to etag,
+                  "Content-Range" to "bytes 6-${fullBytes.lastIndex}/${fullBytes.size}",
+                  "Content-Length" to remaining.size.toString(),
+                ),
               )
             )
           }
@@ -709,6 +713,51 @@ class DownloaderArchitectureTest {
         }
         assertEquals(1, deletedCount)
         assertEquals(listOf("E002_100_1.mp4"), downloader.downloadDir { getDownloadFiles().map { it.name } })
+      }
+    }
+  }
+
+  @Test
+  fun `concurrent downloads from different urls to same fileName keep first committed file when overwrite is false`() {
+    runBlocking {
+      val bothEnteredTransport = AtomicInteger(0)
+      val bothReady = CompletableDeferred<Unit>()
+      val releaseSecond = CompletableDeferred<Unit>()
+      val root = tempFolder.newFolder("root")
+      val url1 = "http://192.168.100.196:1949/file/segment.mp4"
+      val url2 = "http://192.168.100.200:1949/file/segment.mp4"
+
+      withTestRuntime({
+        setDirectory { root }
+        setTransport { request, block ->
+          if (bothEnteredTransport.incrementAndGet() == 2) {
+            bothReady.complete(Unit)
+          }
+          bothReady.await()
+          if (request.url == url2) {
+            releaseSecond.await()
+            block(FakeHttpResponse(200, "second-should-not-overwrite".toByteArray()))
+          } else {
+            block(FakeHttpResponse(200, "first-committed".toByteArray()))
+          }
+        }
+      }) { runtime ->
+        val downloader = runtime.dirname("concurrent-same-name")
+        val firstDeferred = async {
+          downloader.await(DownloadRequest(url = url1, fileName = "segment.mp4", overwrite = false))
+        }
+        val secondDeferred = async {
+          downloader.await(DownloadRequest(url = url2, fileName = "segment.mp4", overwrite = false))
+        }
+
+        val firstFile = firstDeferred.await().getOrThrow()
+        assertEquals("first-committed", firstFile.readText())
+
+        releaseSecond.complete(Unit)
+        val secondFile = secondDeferred.await().getOrThrow()
+        assertEquals(firstFile, secondFile)
+        assertEquals("first-committed", secondFile.readText())
+        assertEquals(listOf("segment.mp4"), root.resolve("concurrent-same-name").list()?.toList())
       }
     }
   }

@@ -62,17 +62,23 @@ internal class DownloadStore(
     }
   }
 
-  /** 将下载完成的临时文件原子替换为目标文件，并清理断点校验文件 */
-  fun commitWorkspace(workspace: Workspace): Boolean {
+  /** 将下载完成的临时文件原子提交为目标文件，未开启 [overwrite] 且目标文件已存在时直接复用已有文件并清理临时文件 */
+  fun commitWorkspace(
+    workspace: Workspace,
+    overwrite: Boolean,
+  ): Boolean {
     synchronized(_lock) {
-      val replaced = replaceFile(
-        source = workspace.tempFile,
-        target = workspace.targetFile,
-      )
-      if (replaced) {
+      if (!workspace.tempFile.isFile) return false
+      if (!overwrite && workspace.targetFile.isFile) {
+        workspace.tempFile.delete()
         workspace.etagFile.delete()
+        return true
       }
-      return replaced
+      if (!replaceFile(source = workspace.tempFile, target = workspace.targetFile)) {
+        return false
+      }
+      workspace.etagFile.delete()
+      return true
     }
   }
 
@@ -105,7 +111,10 @@ internal class DownloadStore(
       if (isSameFile(source, destination)) {
         return destination
       }
-      if (!destination.isDirectory && source.renameTo(destination)) {
+      if (destination.isDirectory) {
+        return null
+      }
+      if (source.renameTo(destination)) {
         return destination
       }
       return copyAndReplaceAtomically(
@@ -202,6 +211,7 @@ internal fun copyAndReplaceAtomically(
   source: File,
   destination: File,
 ): File? {
+  if (!source.isFile || destination.isDirectory) return null
   val parentDir = destination.parentFile ?: return null
   val tempFile = try {
     File.createTempFile("take_", ".$EXT_TEMP", parentDir)
@@ -230,18 +240,12 @@ internal fun copyAndReplaceAtomically(
   }
 }
 
-/** 优先通过同目录 rename 直接原子覆盖目标文件，目标为目录或平台不支持覆盖重命名时再回退删除后重命名 */
+/** 通过同目录 rename 原子替换目标文件，目标为目录时直接拒绝以避免破坏已有目录 */
 private fun replaceFile(
   source: File,
   target: File,
 ): Boolean {
-  if (!source.isFile) return false
-  if (!target.isDirectory && source.renameTo(target)) {
-    return true
-  }
-  if (target.exists() && !target.deleteRecursively()) {
-    return false
-  }
+  if (!source.isFile || target.isDirectory) return false
   return source.renameTo(target)
 }
 

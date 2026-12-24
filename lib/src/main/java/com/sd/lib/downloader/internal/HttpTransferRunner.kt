@@ -16,6 +16,7 @@ import java.util.TreeMap
 import kotlin.time.Duration
 
 private const val HTTP_RANGE_NOT_SATISFIABLE = 416
+private const val BYTES_UNIT_PREFIX = "bytes "
 
 /** HTTP 断点协议与文件流落盘执行器，在任意 [HttpTransport] 之上统一提供 Range/If-Range 校验与完整性保护 */
 internal class HttpTransferRunner(
@@ -48,17 +49,21 @@ internal class HttpTransferRunner(
     val tempFile = params.workspace.tempFile
     val etagFile = params.workspace.etagFile
     val existingBytes = if (params.preferBreakpoint && tempFile.isFile) tempFile.length() else 0L
-    val validator = if (existingBytes > 0L) readValidator(etagFile) else null
+    val strongEtag = if (existingBytes > 0L) readStrongEtag(etagFile) else null
 
-    // 1. 存在有效临时文件时优先发起 Range + If-Range 断点续传请求
-    if (existingBytes > 0L) {
-      val rangeRequest = buildTransportRequest(params, existingBytes, validator)
+    // 1. 存在有效临时文件且具备强 ETag 时优先发起 Range + If-Range 断点续传请求
+    if (existingBytes > 0L && strongEtag != null) {
+      val rangeRequest = buildTransportRequest(params, existingBytes, strongEtag)
       var completed = false
       transport.execute(rangeRequest) { response ->
         when (val code = response.code) {
           HttpURLConnection.HTTP_PARTIAL -> {
-            writePartialBody(params, response, existingBytes)
-            completed = true
+            completed = writePartialBody(
+              params = params,
+              response = response,
+              existingBytes = existingBytes,
+              expectedEtag = strongEtag,
+            )
           }
           HttpURLConnection.HTTP_OK -> {
             writeFullBody(params, response)
@@ -78,7 +83,7 @@ internal class HttpTransferRunner(
       }
     }
 
-    // 2. 无断点或遇到 416 时执行从头开始的全量下载
+    // 2. 缺少强 ETag、206 未覆盖到文件末尾或遇到 416 时执行从头开始的全量下载
     val fullRequest = buildTransportRequest(params, 0L, null)
     transport.execute(fullRequest) { response ->
       if (response.code != HttpURLConnection.HTTP_OK) {
@@ -97,11 +102,9 @@ private fun buildTransportRequest(
   val mergedHeaders = TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER)
   mergedHeaders["Accept-Encoding"] = "identity"
   mergedHeaders.putAll(params.headers)
-  if (rangeStart > 0L) {
+  if (rangeStart > 0L && ifRange != null) {
     mergedHeaders["Range"] = "bytes=$rangeStart-"
-    if (!ifRange.isNullOrEmpty()) {
-      mergedHeaders["If-Range"] = ifRange
-    }
+    mergedHeaders["If-Range"] = ifRange
   } else {
     mergedHeaders.remove("Range")
     mergedHeaders.remove("If-Range")
@@ -122,7 +125,7 @@ private suspend fun writeFullBody(
   val contentLength = parseContentLength(response)
   response.body.use { input ->
     runFileIo { FileOutputStream(params.workspace.tempFile, false) }.use { output ->
-      saveValidatorIfNeeded(params, response, false)
+      saveStrongEtagIfNeeded(params, response)
       val copied = input.copyStreamTo(
         writeChunk = { buffer, count ->
           runFileIo { output.write(buffer, 0, count) }
@@ -136,18 +139,18 @@ private suspend fun writeFullBody(
   }
 }
 
-/** 从断点偏移处追加写入增量响应流并校验字节数完整性 */
+/** 从断点偏移处追加写入覆盖至末尾的增量响应流，ETag 变更或响应仅为前缀子区间时返回 false 由调用方回退全量下载 */
 private suspend fun writePartialBody(
   params: HttpTransferRunner.Params,
   response: HttpTransport.Response,
   existingBytes: Long,
-) {
-  val partLength = parseContentLength(response)
-  val totalLength = if (partLength >= 0L) existingBytes + partLength else -1L
+  expectedEtag: String,
+): Boolean {
+  val partLength = resolvePartialPartLength(response, existingBytes, expectedEtag) ?: return false
+  val totalLength = existingBytes + partLength
   response.body.use { input ->
     runFileIo { RandomAccessFile(params.workspace.tempFile, "rw") }.use { output ->
       runFileIo { output.seek(existingBytes) }
-      saveValidatorIfNeeded(params, response, true)
       val copied = input.copyStreamTo(
         writeChunk = { buffer, count ->
           runFileIo { output.write(buffer, 0, count) }
@@ -158,6 +161,59 @@ private suspend fun writePartialBody(
       runCatching { output.fd.sync() }
     }
   }
+  return true
+}
+
+/** 解析并校验 206 响应的 ETag、Content-Range 与 Content-Length，需回退全量下载时返回 null */
+private fun resolvePartialPartLength(
+  response: HttpTransport.Response,
+  existingBytes: Long,
+  expectedEtag: String,
+): Long? {
+  if (parseStrongEtag(response.header("ETag")) != expectedEtag) {
+    return null
+  }
+
+  val rawRange = response.header("Content-Range")?.trim()
+    ?: throw DownloadExceptionHttp("Missing Content-Range in 206 response")
+  if (!rawRange.startsWith(BYTES_UNIT_PREFIX, ignoreCase = true)) {
+    throw DownloadExceptionHttp("Invalid Content-Range: $rawRange")
+  }
+
+  val spec = rawRange.substring(BYTES_UNIT_PREFIX.length).trim()
+  val slashIndex = spec.indexOf('/')
+  val dashIndex = spec.indexOf('-')
+  if (dashIndex <= 0 || slashIndex <= dashIndex + 1 || slashIndex == spec.lastIndex) {
+    throw DownloadExceptionHttp("Invalid Content-Range: $rawRange")
+  }
+
+  val start = parseNonNegativeDigits(spec.substring(0, dashIndex))
+    ?: throw DownloadExceptionHttp("Invalid Content-Range start: $rawRange")
+  val end = parseNonNegativeDigits(spec.substring(dashIndex + 1, slashIndex))
+    ?: throw DownloadExceptionHttp("Invalid Content-Range end: $rawRange")
+  if (start != existingBytes || end < start || end == Long.MAX_VALUE) {
+    throw DownloadExceptionHttp("Invalid Content-Range bounds for offset $existingBytes: $rawRange")
+  }
+
+  val rangeLength = end - start + 1L
+  val contentLength = parseContentLength(response)
+  if (contentLength >= 0L && contentLength != rangeLength) {
+    throw DownloadExceptionHttp("Content-Length ($contentLength) mismatches Content-Range ($rawRange)")
+  }
+
+  val totalToken = spec.substring(slashIndex + 1)
+  if (totalToken == "*") {
+    return null
+  }
+  val total = parseNonNegativeDigits(totalToken)
+    ?: throw DownloadExceptionHttp("Invalid Content-Range total: $rawRange")
+  if (end >= total) {
+    throw DownloadExceptionHttp("Invalid Content-Range total for bounds: $rawRange")
+  }
+  if (end + 1L < total) {
+    return null
+  }
+  return rangeLength
 }
 
 private fun verifyExpectedLength(expectedBytes: Long, copiedBytes: Long) {
@@ -166,39 +222,48 @@ private fun verifyExpectedLength(expectedBytes: Long, copiedBytes: Long) {
   }
 }
 
-/** 提取用于 If-Range 的强 ETag 或 Last-Modified 校验标识并持久化到伴随文件 */
-private fun saveValidatorIfNeeded(
+/** 提取用于 If-Range 的强 ETag 并持久化到伴随文件，无强 ETag 或未启用断点时清理伴随文件 */
+private fun saveStrongEtagIfNeeded(
   params: HttpTransferRunner.Params,
   response: HttpTransport.Response,
-  keepExistingWhenAbsent: Boolean,
 ) {
   val etagFile = params.workspace.etagFile
-  if (!params.preferBreakpoint) {
-    etagFile.delete()
-    return
+  val strongEtag = if (params.preferBreakpoint) {
+    parseStrongEtag(response.header("ETag"))
+  } else {
+    null
   }
-  val strongEtag = response.header("ETag")
-    ?.trim()
-    ?.takeIf { it.isNotEmpty() && !it.startsWith("W/", ignoreCase = true) }
-  val validator = strongEtag ?: response.header("Last-Modified")?.trim()?.takeIf { it.isNotEmpty() }
-  if (validator != null) {
-    runCatching { etagFile.writeText(validator) }
-  } else if (!keepExistingWhenAbsent) {
+  if (strongEtag != null) {
+    runCatching { etagFile.writeText(strongEtag) }
+  } else {
     etagFile.delete()
   }
 }
 
-private fun readValidator(etagFile: File): String? {
+private fun readStrongEtag(etagFile: File): String? {
   if (!etagFile.isFile) return null
-  return runCatching { etagFile.readText().trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+  return parseStrongEtag(runCatching { etagFile.readText() }.getOrNull())
+}
+
+private fun parseStrongEtag(raw: String?): String? {
+  val trimmed = raw?.trim() ?: return null
+  if (trimmed.length < 2 || !trimmed.startsWith('"') || !trimmed.endsWith('"')) {
+    return null
+  }
+  if (trimmed.indexOf('"', 1) != trimmed.lastIndex) {
+    return null
+  }
+  if (trimmed.any { it.code < 0x20 || it.code == 0x7F }) {
+    return null
+  }
+  return trimmed
 }
 
 private fun parseContentLength(response: HttpTransport.Response): Long {
-  return response.header("Content-Length")
-    ?.trim()
-    ?.toLongOrNull()
-    ?.takeIf { it >= 0L }
-    ?: -1L
+  val raw = response.header("Content-Length")?.trim()
+  if (raw.isNullOrEmpty()) return -1L
+  return parseNonNegativeDigits(raw)
+    ?: throw DownloadExceptionHttp("Invalid Content-Length: $raw")
 }
 
 private class LocalFileIoException(override val cause: IOException) : Exception(cause)
@@ -230,4 +295,9 @@ private suspend inline fun InputStream.copyStreamTo(
   }
   currentCoroutineContext().ensureActive()
   return totalCopied
+}
+
+private fun parseNonNegativeDigits(text: String): Long? {
+  if (text.isEmpty() || !text.all { it in '0'..'9' }) return null
+  return text.toLongOrNull()
 }

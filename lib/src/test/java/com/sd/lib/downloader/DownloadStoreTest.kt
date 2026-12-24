@@ -27,22 +27,67 @@ class DownloadStoreTest {
     workspace.tempFile.writeText("binary-content")
     workspace.etagFile.writeText("\"etag-v1\"")
 
-    assertTrue(store.commitWorkspace(workspace))
+    assertTrue(store.commitWorkspace(workspace, false))
     assertFalse(workspace.tempFile.exists())
     assertFalse(workspace.etagFile.exists())
     assertEquals("binary-content", store.existingTargetFile(url)?.readText())
 
     // 临时文件缺失时提交返回 false，且不破坏已存在的目标文件
-    assertFalse(store.commitWorkspace(workspace))
+    assertFalse(store.commitWorkspace(workspace, false))
+    assertFalse(store.commitWorkspace(workspace, true))
     assertEquals("binary-content", store.existingTargetFile(url)?.readText())
 
-    // 覆盖更新已存在的目标文件并清理新伴随文件
+    // 未开启覆盖时若目标文件已存在，保留已有目标文件并清理本次临时文件与伴随文件
+    workspace.tempFile.writeText("should-not-overwrite")
+    workspace.etagFile.writeText("\"etag-ignored\"")
+    assertTrue(store.commitWorkspace(workspace, false))
+    assertFalse(workspace.tempFile.exists())
+    assertFalse(workspace.etagFile.exists())
+    assertEquals("binary-content", store.existingTargetFile(url)?.readText())
+
+    // 开启覆盖时原子替换已存在的目标文件并清理新伴随文件
     workspace.tempFile.writeText("binary-content-v2")
     workspace.etagFile.writeText("\"etag-v2\"")
-    assertTrue(store.commitWorkspace(workspace))
+    assertTrue(store.commitWorkspace(workspace, true))
     assertFalse(workspace.tempFile.exists())
     assertFalse(workspace.etagFile.exists())
     assertEquals("binary-content-v2", store.existingTargetFile(url)?.readText())
+  }
+
+  @Test
+  fun `commitWorkspace and takeFile reject existing directory target without deleting it`() {
+    val externalDir = tempFolder.newFolder("external-dir")
+    val dir = tempFolder.newFolder("protected-dir")
+    val store = DownloadStore { dir }
+
+    val occupiedDir = dir.resolve("occupied").apply {
+      mkdirs()
+      resolve("keep.txt").writeText("important-data")
+    }
+
+    val ws = checkNotNull(
+      store.prepareUrlWorkspace(
+        url = "https://example.com/occupied",
+        targetFileName = "occupied",
+      )
+    )
+    ws.tempFile.writeText("downloaded-bytes")
+    assertFalse(store.commitWorkspace(ws, false))
+    assertFalse(store.commitWorkspace(ws, true))
+    assertTrue(occupiedDir.isDirectory)
+    assertEquals("important-data", occupiedDir.resolve("keep.txt").readText())
+
+    val externalSource = externalDir.resolve("source.bin").apply { writeText("source-bytes") }
+    assertNull(store.takeFile(externalSource, "occupied"))
+    assertNull(
+      copyAndReplaceAtomically(
+        source = externalSource,
+        destination = occupiedDir,
+      )
+    )
+    assertTrue(occupiedDir.isDirectory)
+    assertEquals("important-data", occupiedDir.resolve("keep.txt").readText())
+    assertEquals("source-bytes", externalSource.readText())
   }
 
   @Test
@@ -128,7 +173,7 @@ class DownloadStoreTest {
     val defaultUrl = "https://example.com/default.mp4"
     val defaultWs = checkNotNull(store.prepareUrlWorkspace(defaultUrl))
     defaultWs.tempFile.writeText("default-video")
-    assertTrue(store.commitWorkspace(defaultWs))
+    assertTrue(store.commitWorkspace(defaultWs, false))
 
     val customSeg1 = checkNotNull(
       store.prepareUrlWorkspace(
@@ -137,7 +182,7 @@ class DownloadStoreTest {
       )
     )
     customSeg1.tempFile.writeText("seg-1")
-    assertTrue(store.commitWorkspace(customSeg1))
+    assertTrue(store.commitWorkspace(customSeg1, false))
 
     val customSeg2 = checkNotNull(
       store.prepareUrlWorkspace(
@@ -146,7 +191,7 @@ class DownloadStoreTest {
       )
     )
     customSeg2.tempFile.writeText("seg-2")
-    assertTrue(store.commitWorkspace(customSeg2))
+    assertTrue(store.commitWorkspace(customSeg2, false))
 
     // 写入未完成的临时文件、伴随文件与子目录，验证均不出现在已完成文件列表且不被误删
     val activeWs = checkNotNull(store.prepareUrlWorkspace("https://example.com/active.mp4"))

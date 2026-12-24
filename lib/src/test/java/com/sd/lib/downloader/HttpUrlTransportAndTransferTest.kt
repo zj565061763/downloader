@@ -67,7 +67,11 @@ class HttpUrlTransportAndTransferTest {
           writeHttpResponse(
             out = out,
             status = "206 Partial Content",
-            headers = mapOf("ETag" to etag, "Content-Length" to slice.size.toString()),
+            headers = mapOf(
+              "ETag" to etag,
+              "Content-Range" to "bytes 6-${fullPayload.lastIndex}/${fullPayload.size}",
+              "Content-Length" to slice.size.toString(),
+            ),
             body = slice,
           )
         } else {
@@ -82,6 +86,189 @@ class HttpUrlTransportAndTransferTest {
 
       _runner.transfer(newParams("/file.bin", ws, true))
       assertArrayEquals(fullPayload, ws.tempFile.readBytes())
+    }
+  }
+
+  @Test
+  fun `breakpoint requires strong ETag and ignores missing, weak ETag, or Last-Modified validators`() {
+    runBlocking {
+      val newPayload = "BBBB2222".toByteArray()
+      val observedRanges = ArrayList<String?>()
+
+      _server.handle { request, out ->
+        observedRanges.add(request.headers["range"])
+        writeHttpResponse(
+          out = out,
+          status = "200 OK",
+          headers = mapOf(
+            "ETag" to "W/\"weak-v2\"",
+            "Last-Modified" to "Wed, 21 Oct 2015 07:28:00 GMT",
+            "Content-Length" to newPayload.size.toString(),
+          ),
+          body = newPayload,
+        )
+      }
+
+      // 分别验证：无校验文件、旧校验文件保存了日期字符串、旧校验文件保存了弱 ETag
+      val initialValidators = listOf(
+        null,
+        "Wed, 21 Oct 2015 07:28:00 GMT",
+        "W/\"weak-v1\"",
+      )
+      for ((index, validator) in initialValidators.withIndex()) {
+        val ws = newWorkspace("bp-strong-only-$index").apply {
+          tempFile.writeText("AAAA")
+          if (validator != null) {
+            etagFile.writeText(validator)
+          }
+        }
+
+        _runner.transfer(newParams("/strong-only-$index.bin", ws, true))
+        assertArrayEquals(newPayload, ws.tempFile.readBytes())
+        assertFalse(ws.etagFile.exists())
+      }
+      assertEquals(listOf<String?>(null, null, null), observedRanges)
+    }
+  }
+
+  @Test
+  fun `206 returning valid partial sub-range or unknown total automatically falls back to full 200 download`() {
+    runBlocking {
+      val fullPayload = "0123456789".toByteArray()
+      val etag = "\"v1\""
+
+      for ((index, contentRange) in listOf("bytes 4-5/10", "bytes 4-5/*").withIndex()) {
+        val observedRanges = ArrayList<String?>()
+        _server.handle { request, out ->
+          val range = request.headers["range"]
+          observedRanges.add(range)
+          if (range != null) {
+            writeHttpResponse(
+              out = out,
+              status = "206 Partial Content",
+              headers = mapOf(
+                "ETag" to etag,
+                "Content-Range" to contentRange,
+                "Content-Length" to "2",
+              ),
+              body = "45".toByteArray(),
+            )
+          } else {
+            writeHttpResponse(
+              out = out,
+              status = "200 OK",
+              headers = mapOf(
+                "ETag" to etag,
+                "Content-Length" to fullPayload.size.toString(),
+              ),
+              body = fullPayload,
+            )
+          }
+        }
+
+        val ws = newWorkspace("sub-range-fallback-$index").apply {
+          tempFile.writeText("0123")
+          etagFile.writeText(etag)
+        }
+
+        _runner.transfer(newParams("/sub-range-$index.bin", ws, true))
+        assertEquals(listOf<String?>("bytes=4-", null), observedRanges)
+        assertArrayEquals(fullPayload, ws.tempFile.readBytes())
+        assertEquals(etag, ws.etagFile.readText())
+      }
+    }
+  }
+
+  @Test
+  fun `206 with missing, weak, or mismatched ETag falls back to full 200 download instead of splicing`() {
+    runBlocking {
+      val newPayload = "BBBB2222".toByteArray()
+      val responseEtags = listOf(null, "W/\"v1\"", "\"v2\"")
+
+      for ((index, responseEtag) in responseEtags.withIndex()) {
+        val observedRanges = ArrayList<String?>()
+        _server.handle { request, out ->
+          val range = request.headers["range"]
+          observedRanges.add(range)
+          if (range != null) {
+            val headers = LinkedHashMap<String, String>()
+            if (responseEtag != null) {
+              headers["ETag"] = responseEtag
+            }
+            headers["Content-Range"] = "bytes 4-7/8"
+            headers["Content-Length"] = "4"
+            writeHttpResponse(
+              out = out,
+              status = "206 Partial Content",
+              headers = headers,
+              body = "2222".toByteArray(),
+            )
+          } else {
+            writeHttpResponse(
+              out = out,
+              status = "200 OK",
+              headers = mapOf(
+                "ETag" to "\"v2\"",
+                "Content-Length" to newPayload.size.toString(),
+              ),
+              body = newPayload,
+            )
+          }
+        }
+
+        val ws = newWorkspace("ignore-if-range-$index").apply {
+          tempFile.writeText("AAAA")
+          etagFile.writeText("\"v1\"")
+        }
+
+        _runner.transfer(newParams("/ignore-if-range-$index.bin", ws, true))
+        assertEquals(listOf<String?>("bytes=4-", null), observedRanges)
+        assertArrayEquals(newPayload, ws.tempFile.readBytes())
+        assertEquals("\"v2\"", ws.etagFile.readText())
+      }
+    }
+  }
+
+  @Test
+  fun `206 with malformed or misaligned Content-Range throws DownloadExceptionHttp`() {
+    runBlocking {
+      val etag = "\"v1\""
+      val invalidResponses = listOf(
+        mapOf("ETag" to etag, "Content-Range" to "bytes 0-5/6", "Content-Length" to "6") to "012345".toByteArray(),
+        mapOf("ETag" to etag, "Content-Range" to "bytes 0-5/*", "Content-Length" to "6") to "012345".toByteArray(),
+        mapOf("ETag" to etag, "Content-Range" to "bytes 4-10/10", "Content-Length" to "7") to "4567890".toByteArray(),
+        mapOf("ETag" to etag, "Content-Range" to "bytes 4-5/abc", "Content-Length" to "2") to "45".toByteArray(),
+        mapOf("ETag" to etag, "Content-Length" to "6") to "456789".toByteArray(),
+        mapOf("ETag" to etag, "Content-Range" to "bytes 4-9/10", "Content-Length" to "2") to "45".toByteArray(),
+        mapOf("ETag" to etag, "Content-Range" to "bytes 4-5/*", "Content-Length" to "9") to "45".toByteArray(),
+      )
+
+      for ((index, pair) in invalidResponses.withIndex()) {
+        val (headers, body) = pair
+        val customRunner = HttpTransferRunner { _, block ->
+          block(
+            object : HttpTransport.Response {
+              override val code: Int = 206
+              override val body: InputStream get() = ByteArrayInputStream(body)
+              override fun header(name: String): String? {
+                return headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+              }
+            }
+          )
+        }
+
+        val ws = newWorkspace("bad-range-$index").apply {
+          tempFile.writeText("0123")
+          etagFile.writeText(etag)
+        }
+
+        try {
+          customRunner.transfer(newParams("/bad-range-$index.bin", ws, true))
+          fail("Expected DownloadExceptionHttp for case $index")
+        } catch (_: DownloadExceptionHttp) {
+        }
+        assertEquals("0123", ws.tempFile.readText())
+      }
     }
   }
 

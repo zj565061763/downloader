@@ -6,7 +6,7 @@
 - 按子目录隔离作用域：`Downloader.dirname(name)` 的任务状态、`Flow` 与文件管理严格限定在该子目录内，互不串台
 - 纯 Kotlin 协程原生设计：提供 `Downloader.init(context) { ... }` 极简初始化、`data class` 请求默认参数、`Duration` 超时、`await` 挂起下载与 `downloadInfoFlow` 状态流
 - 冷启动零主线程 I/O：下载目录与进程名推迟到后台线程首次访问时惰性解析并缓存，不阻塞 `Application.onCreate`
-- 安全断点续传与纯粹传输扩展：默认启用标准 HTTPS 证书校验，自动通过 `ETag` / `Last-Modified` 校验断点一致性；通过 `HttpTransport` 接入 `OkHttp` 时无需重写断点与落盘逻辑
+- 安全断点续传与纯粹传输扩展：默认启用标准 HTTPS 证书校验，自动通过强 `ETag` 校验断点一致性；通过 `HttpTransport` 接入 `OkHttp` 时无需重写断点与落盘逻辑
 
 # Gradle
 

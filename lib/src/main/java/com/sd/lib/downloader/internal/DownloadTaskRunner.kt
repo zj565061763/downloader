@@ -93,7 +93,7 @@ internal class DownloadTaskRunner(
         cleanupTempIfNotBreakpoint(request, workspace)
         throw DownloadExceptionTempFileNotFound()
       }
-      if (!store.commitWorkspace(workspace)) {
+      if (!store.commitWorkspace(workspace, request.overwrite)) {
         cleanupTempIfNotBreakpoint(request, workspace)
         throw DownloadExceptionRenameFile()
       }
