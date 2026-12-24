@@ -61,12 +61,12 @@ interface Downloader {
       context: Context,
       initBlock: DownloaderInitScope.() -> Unit = {},
     ): Boolean {
-      return DownloaderRegistry.init(context = context, initBlock = initBlock)
+      return DownloaderRegistry.init(context, initBlock)
     }
 
     /** 获取子目录名称为 [name] 的下载器实例，[name] 为空时默认使用 "default" */
     fun dirname(name: String = "default"): Downloader {
-      return DownloaderRegistry.get().dirname(name)
+      return DownloaderRegistry.runtime().dirname(name)
     }
   }
 }

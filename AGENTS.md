@@ -17,7 +17,7 @@
 | 层级 | 文件 | 职责 |
 |---|---|---|
 | 门面与初始化配置 | `Downloader.kt`、`DownloaderInitScope.kt`、`DownloadRequest.kt`、`DownloadInfo.kt`、`DownloadDirScope.kt` | 定义唯一公开门面（`Downloader.init` + `Downloader.dirname`）、初始化 DSL 作用域、请求数据类、状态密封接口及目录文件管理作用域 |
-| 运行时与任务协调 | `internal/DownloaderRuntime.kt`、`internal/DirectoryDownloader.kt`、`internal/TaskCoordinator.kt`、`internal/DownloadEventHub.kt` | 管理全局协程作用域与并发信号量，协调单目录活跃任务去重、终态原子抢占、取消重下串行衔接，并通过 `MutableSharedFlow` 分发状态流 |
+| 运行时与任务协调 | `internal/DownloaderRegistry.kt`、`internal/DownloaderRuntime.kt`、`internal/DirectoryDownloader.kt`、`internal/TaskCoordinator.kt`、`internal/DownloadEventHub.kt` | 管理全局运行时注册表、协程作用域与并发信号量，协调单目录活跃任务去重、终态原子抢占、取消重下串行衔接，并通过 `MutableSharedFlow` 分发状态流 |
 | 执行流水线与断点协议 | `internal/DownloadTaskRunner.kt`、`internal/HttpTransferRunner.kt`、`internal/ProgressThrottler.kt` | 处理本地已完成文件复用、并发信号量申请、进度节流、`Range`/`If-Range` 断点续传协议、`Content-Length` 完整性校验与原子重命名落盘 |
 | 底层 HTTP 传输 SPI | `transport/HttpTransport.kt`、`transport/HttpUrlTransport.kt` | 抽象纯粹的单次 HTTP GET 请求与响应流消费；默认实现基于 `HttpURLConnection`，处理标准 TLS 校验、跨协议重定向与协程取消异步断连 |
 | 目录存储与命名 | `internal/RootDirectoryProvider.kt`、`internal/DownloadStore.kt`、`internal/UrlFileNamer.kt`、`internal/DownloadLogger.kt` | 惰性解析并缓存根目录与安全进程目录，按子目录独立加锁管理目标文件与临时文件，剥离查询参数和锚点后提取安全扩展名并映射 MD5 文件名 |
