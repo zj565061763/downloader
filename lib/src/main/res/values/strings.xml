@@ -9,7 +9,7 @@
     <string name="lib_downloader_exception_http_response_code">响应异常</string>
     <string name="lib_downloader_exception_http_connect">连接失败</string>
     <string name="lib_downloader_exception_http_socket">Socket连接失败</string>
-    <string name="lib_downloader_exception_http_timeout">连接超时</string>
+    <string name="lib_downloader_exception_http_timeout">网络超时</string>
     <string name="lib_downloader_exception_http_unknown_host">Host连接失败</string>
     <string name="lib_downloader_exception_http_ssl">SSL连接失败</string>
 </resources>
