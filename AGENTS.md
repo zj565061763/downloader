@@ -59,6 +59,8 @@
 - **`ProgressThrottler` 采用轻量 `Float` 近似节流**：进度事件仅用于 UI 刷新限流（下载完成始终以 `DownloadInfo.Success` 或 `await` 返回为准），保持现有 `Float` 百分比计算，不为消除微小二进制浮点舍入误差引入额外高精度运算。
 - **`.etag.temp` 伴随文件尽力持久化**：`.etag.temp` 与主临时文件位于同一私有子目录，全量写入时对伴随文件的更新或清理做尽力持久化，不为人为单独篡改伴随文件权限或目录类型的构造场景中断主文件下载。
 - **`parseHttpUrl` 仅做轻量协议与非空主机预检**：入口与重定向 URL 校验依托 `java.net.URL` 仅检查 `http`/`https` 协议及非空 `host`，深层主机名与端口合法性交由底层传输建连处理，不引入严格 `URI` 或复杂主机名解析以免误伤未编码中文路径、特殊查询参数或含下划线的内网主机地址。
+- **`DownloadRequest.headers` 不做入队防御性深拷贝**：`DownloadRequest` 为不可变 `data class` 且 `headers` 声明为只读 `Map`，不为调用方提交异步请求后原地篡改外部 `MutableMap` 的反模式增加入队拷贝开销。
+- **不默认注入 `Cache-Control: no-cache` 或设置 `useCaches = false`**：`DownloadRequest.overwrite` 仅控制下载器本地目标文件的复用与覆盖，而显式注入 `Cache-Control: no-cache` 或设置 `HttpURLConnection.useCaches = false`（底层同样自动发送 `Cache-Control: no-cache` 请求头）会穿透 CDN 与代理缓存策略，调用方若挂载了全局 `HttpResponseCache` 且需强制刷新可通过 `DownloadRequest.headers` 按需传入 `Cache-Control`。
 
 ## 测试覆盖对照
 
