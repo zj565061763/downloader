@@ -7,7 +7,6 @@ import com.sd.lib.downloader.exception.DownloadExceptionHttp
 import com.sd.lib.downloader.exception.DownloadExceptionIllegalFileName
 import com.sd.lib.downloader.exception.DownloadExceptionIllegalUrl
 import com.sd.lib.downloader.exception.DownloadExceptionTempFileNotFound
-import com.sd.lib.downloader.internal.DownloaderRuntime
 import com.sd.lib.downloader.transport.HttpTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -43,14 +42,14 @@ class DownloaderArchitectureTest {
   fun `different dirnames isolate tasks files and events for identical url`() {
     runBlocking {
       val root = tempFolder.newFolder("root")
-      DownloaderRuntime.create {
+      withTestRuntime({
         setDirectory { root }
         setTransport { request, block ->
           delay(30L)
           val payload = "payload:${request.url}".toByteArray()
           block(FakeHttpResponse(200, payload))
         }
-      }.use { runtime ->
+      }) { runtime ->
         val apkDownloader = runtime.dirname("apk")
         val cacheDownloader = runtime.dirname("cache")
         val apkEvents = CopyOnWriteArrayList<DownloadInfo>()
@@ -84,7 +83,7 @@ class DownloaderArchitectureTest {
       val firstStarted = CompletableDeferred<Unit>()
       val root = tempFolder.newFolder("root")
 
-      DownloaderRuntime.create {
+      withTestRuntime({
         setDirectory { root }
         setTransport { _, block ->
           val attempt = attemptCounter.incrementAndGet()
@@ -99,7 +98,7 @@ class DownloaderArchitectureTest {
           }
           block(FakeHttpResponse(200, "attempt-$attempt".toByteArray()))
         }
-      }.use { runtime ->
+      }) { runtime ->
         val downloader = runtime.dirname("apk")
         val url = "https://example.com/update.apk"
 
@@ -123,12 +122,12 @@ class DownloaderArchitectureTest {
   fun `Initialized always precedes Success even on instant local cache hits`() {
     runBlocking {
       val root = tempFolder.newFolder("root")
-      DownloaderRuntime.create {
+      withTestRuntime({
         setDirectory { root }
         setTransport { _, block ->
           block(FakeHttpResponse(200, "cached".toByteArray()))
         }
-      }.use { runtime ->
+      }) { runtime ->
         val downloader = runtime.dirname("order")
         val url = "https://example.com/fast.json"
         downloader.await(DownloadRequest(url)).getOrThrow()
@@ -157,7 +156,7 @@ class DownloaderArchitectureTest {
       val callIndex = AtomicInteger(0)
       val root = tempFolder.newFolder("root")
 
-      DownloaderRuntime.create {
+      withTestRuntime({
         setDirectory { root }
         setTransport { request, block ->
           if (callIndex.incrementAndGet() == 1) {
@@ -190,7 +189,7 @@ class DownloaderArchitectureTest {
             )
           }
         }
-      }.use { runtime ->
+      }) { runtime ->
         val downloader = runtime.dirname("custom-transport")
         val req = DownloadRequest(
           url = "https://example.com/bundle.pak",
@@ -213,13 +212,13 @@ class DownloaderArchitectureTest {
       val transportCalls = AtomicInteger(0)
       val root = tempFolder.newFolder("root")
 
-      DownloaderRuntime.create {
+      withTestRuntime({
         setDirectory { root }
         setTransport { _, block ->
           val call = transportCalls.incrementAndGet()
           block(FakeHttpResponse(200, "version-$call".toByteArray()))
         }
-      }.use { runtime ->
+      }) { runtime ->
         val downloader = runtime.dirname("files")
         val url = "https://example.com/config.json"
 
@@ -245,7 +244,7 @@ class DownloaderArchitectureTest {
       val maxObserved = AtomicInteger(0)
       val root = tempFolder.newFolder("root")
 
-      DownloaderRuntime.create {
+      withTestRuntime({
         setDirectory { root }
         setMaxConcurrentTasks(2)
         setTransport { _, block ->
@@ -258,7 +257,7 @@ class DownloaderArchitectureTest {
             currentActive.decrementAndGet()
           }
         }
-      }.use { runtime ->
+      }) { runtime ->
         val d1 = runtime.dirname("dir1")
         val d2 = runtime.dirname("dir2")
 
@@ -279,14 +278,14 @@ class DownloaderArchitectureTest {
       val releaseFinish = CompletableDeferred<Unit>()
       val root = tempFolder.newFolder("root")
 
-      DownloaderRuntime.create {
+      withTestRuntime({
         setDirectory { root }
         setTransport { _, block ->
           started.complete(Unit)
           releaseFinish.await()
           block(FakeHttpResponse(200, "done".toByteArray()))
         }
-      }.use { runtime ->
+      }) { runtime ->
         val downloader = runtime.dirname("bg")
         val url = "https://example.com/movie.mp4"
 
@@ -310,13 +309,13 @@ class DownloaderArchitectureTest {
       val transportCalled = AtomicInteger(0)
       val root = tempFolder.newFolder("root")
 
-      DownloaderRuntime.create {
+      withTestRuntime({
         setDirectory { root }
         setTransport { _, block ->
           transportCalled.incrementAndGet()
           block(FakeHttpResponse(200, "unexpected".toByteArray()))
         }
-      }.use { runtime ->
+      }) { runtime ->
         val downloader = runtime.dirname("pre-cancelled")
         val events = CopyOnWriteArrayList<DownloadInfo>()
         val collector = launch(start = CoroutineStart.UNDISPATCHED) {
@@ -352,7 +351,7 @@ class DownloaderArchitectureTest {
       val dirCalled = AtomicInteger(0)
       val root = tempFolder.newFolder("root")
 
-      DownloaderRuntime.create {
+      withTestRuntime({
         setDirectory {
           dirCalled.incrementAndGet()
           root
@@ -361,7 +360,7 @@ class DownloaderArchitectureTest {
           transportCalled.incrementAndGet()
           block(FakeHttpResponse(200, "unexpected".toByteArray()))
         }
-      }.use { runtime ->
+      }) { runtime ->
         val downloader = runtime.dirname("validation")
 
         val blankFailure = downloader.await(DownloadRequest("   ")).exceptionOrNull()
@@ -388,7 +387,7 @@ class DownloaderArchitectureTest {
       val root = tempFolder.newFolder("root")
       val shouldDeleteTempBeforeCommit = AtomicInteger(1)
 
-      DownloaderRuntime.create {
+      withTestRuntime({
         setDirectory { root }
         setTransport { _, block ->
           block(FakeHttpResponse(200, "payload".toByteArray()))
@@ -396,7 +395,7 @@ class DownloaderArchitectureTest {
             root.resolve("commit-fail").listFiles()?.forEach { it.delete() }
           }
         }
-      }.use { runtime ->
+      }) { runtime ->
         val downloader = runtime.dirname("commit-fail")
         val url = "https://example.com/app.apk"
         val events = CopyOnWriteArrayList<DownloadInfo>()
@@ -429,7 +428,7 @@ class DownloaderArchitectureTest {
       val targetUrl = "https://example.com/target.bin"
       val otherUrl = "https://example.com/other.bin"
 
-      DownloaderRuntime.create {
+      withTestRuntime({
         setDirectory { root }
         setTransport { request, block ->
           if (request.url == targetUrl) {
@@ -438,7 +437,7 @@ class DownloaderArchitectureTest {
           }
           block(FakeHttpResponse(200, "ok:${request.url}".toByteArray()))
         }
-      }.use { runtime ->
+      }) { runtime ->
         val downloader = runtime.dirname("flow-of")
         val targetDeferred = async { downloader.await(DownloadRequest(targetUrl)) }
         targetTransferEntered.await()
@@ -471,7 +470,7 @@ class DownloaderArchitectureTest {
       val teardownFinished = CompletableDeferred<Unit>()
       val root = tempFolder.newFolder("root")
 
-      DownloaderRuntime.create {
+      withTestRuntime({
         setDirectory { root }
         setProgressStrategy(DownloadProgressStrategy.Always)
         setTransport { _, block ->
@@ -501,7 +500,7 @@ class DownloaderArchitectureTest {
             teardownFinished.complete(Unit)
           }
         }
-      }.use { runtime ->
+      }) { runtime ->
         val downloader = runtime.dirname("cleanup")
         val url = "https://example.com/large.apk"
         val progressObserver = launch(start = CoroutineStart.UNDISPATCHED) {
@@ -538,7 +537,7 @@ class DownloaderArchitectureTest {
   fun `concurrent progress and cancel never emit Progress after Cancelled`() {
     runBlocking {
       val root = tempFolder.newFolder("root")
-      DownloaderRuntime.create {
+      withTestRuntime({
         setDirectory { root }
         setProgressStrategy(DownloadProgressStrategy.Always)
         setTransport { _, block ->
@@ -568,7 +567,7 @@ class DownloaderArchitectureTest {
             )
           )
         }
-      }.use { runtime ->
+      }) { runtime ->
         val downloader = runtime.dirname("strict-order")
         repeat(30) { round ->
           val url = "https://example.com/stream-$round.bin"
@@ -605,14 +604,14 @@ class DownloaderArchitectureTest {
       val url = "https://example.com/non-breakpoint.apk"
       lateinit var downloader: Downloader
 
-      DownloaderRuntime.create {
+      withTestRuntime({
         setDirectory { root }
         setTransport { _, block ->
           block(FakeHttpResponse(200, "full-payload".toByteArray()))
           // 模拟传输与刷盘刚结束、即将进入提交阶段时外部触发取消
           downloader.cancel(url)
         }
-      }.use { runtime ->
+      }) { runtime ->
         downloader = runtime.dirname("cancel-before-commit")
         val result = downloader.await(DownloadRequest(url = url, preferBreakpoint = false))
 
@@ -641,13 +640,13 @@ class DownloaderArchitectureTest {
       val transportCalls = AtomicInteger(0)
       val root = tempFolder.newFolder("root")
 
-      DownloaderRuntime.create {
+      withTestRuntime({
         setDirectory { root }
         setTransport { request, block ->
           val call = transportCalls.incrementAndGet()
           block(FakeHttpResponse(200, "video-$call:${request.url}".toByteArray()))
         }
-      }.use { runtime ->
+      }) { runtime ->
         val downloader = runtime.dirname("mp4")
         val events = CopyOnWriteArrayList<DownloadInfo>()
         val collector = launch(start = CoroutineStart.UNDISPATCHED) {
@@ -728,7 +727,7 @@ class DownloaderArchitectureTest {
       val dirCalled = AtomicInteger(0)
       val root = tempFolder.newFolder("root")
 
-      DownloaderRuntime.create {
+      withTestRuntime({
         setDirectory {
           dirCalled.incrementAndGet()
           root
@@ -737,7 +736,7 @@ class DownloaderArchitectureTest {
           transportCalled.incrementAndGet()
           block(FakeHttpResponse(200, "unexpected".toByteArray()))
         }
-      }.use { runtime ->
+      }) { runtime ->
         val downloader = runtime.dirname("illegal-filename")
         val url = "https://example.com/video.mp4"
         val illegalFileNames = listOf(

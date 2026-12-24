@@ -2,7 +2,6 @@ package com.sd.lib.downloader
 
 import android.content.ContextWrapper
 import com.sd.lib.downloader.exception.DownloadExceptionDirectory
-import com.sd.lib.downloader.internal.DownloaderRuntime
 import com.sd.lib.downloader.internal.parseCmdlineProcessName
 import com.sd.lib.downloader.internal.resolveProcessName
 import com.sd.lib.downloader.internal.sanitizeProcessDirName
@@ -100,7 +99,7 @@ class DownloaderInitTest {
       val providerCalls = AtomicInteger(0)
       val currentDir = AtomicReference<File?>(null)
 
-      DownloaderRuntime.create {
+      withTestRuntime({
         setDirectory {
           providerCalls.incrementAndGet()
           currentDir.get()
@@ -117,7 +116,7 @@ class DownloaderInitTest {
             }
           )
         }
-      }.use { runtime ->
+      }) { runtime ->
         val downloader = runtime.dirname("lazy")
         assertEquals(0, providerCalls.get())
 

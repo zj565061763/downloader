@@ -2,17 +2,12 @@ package com.sd.lib.downloader.internal
 
 import com.sd.lib.downloader.DownloadProgressStrategy
 import com.sd.lib.downloader.Downloader
-import com.sd.lib.downloader.DownloaderInitScope
-import com.sd.lib.downloader.DownloaderInitScopeImpl
 import com.sd.lib.downloader.transport.HttpTransport
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.sync.Semaphore
-import java.io.Closeable
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
 
 private const val DEFAULT_DIRNAME = "default"
@@ -31,32 +26,21 @@ internal class DownloaderSettings(
 /** 内部下载器运行时容器，统一管理共享协程作用域、全局并发信号量与各子目录下载器实例 */
 internal class DownloaderRuntime(
   private val settings: DownloaderSettings,
-) : Closeable {
-  private val _scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+) {
   private val _semaphore = Semaphore(settings.maxConcurrentTasks)
   private val _logger = DownloadLogger(settings.isDebug)
   private val _transferRunner = HttpTransferRunner(settings.transport)
 
   private val _downloaders = ConcurrentHashMap<String, DirectoryDownloader>()
-  private val _closed = AtomicBoolean(false)
 
   fun dirname(name: String = DEFAULT_DIRNAME): Downloader {
-    check(!_closed.get()) { "DownloaderRuntime is already closed." }
     val normalized = normalizeDirname(name)
     _downloaders[normalized]?.also { existing ->
       return existing
     }
     val created = createDirectoryDownloader(normalized)
     return _downloaders.putIfAbsent(normalized, created) ?: created
-  }
-
-  override fun close() {
-    if (_closed.compareAndSet(false, true)) {
-      for (downloader in _downloaders.values) {
-        downloader.cancelAll()
-      }
-      _scope.cancel()
-    }
   }
 
   private fun createDirectoryDownloader(dirname: String): DirectoryDownloader {
@@ -70,7 +54,7 @@ internal class DownloaderRuntime(
     )
     val coordinator = TaskCoordinator(
       dirname = dirname,
-      scope = _scope,
+      scope = scope,
       runner = runner,
       eventHub = eventHub,
       logger = _logger,
@@ -81,14 +65,6 @@ internal class DownloaderRuntime(
       coordinator = coordinator,
       eventHub = eventHub,
     )
-  }
-
-  companion object {
-    /** 创建独立运行时实例（供单元测试隔离使用） */
-    fun create(initBlock: DownloaderInitScope.() -> Unit = {}): DownloaderRuntime {
-      val scope = DownloaderInitScopeImpl().apply(initBlock)
-      return DownloaderRuntime(scope.buildSettings { null })
-    }
   }
 }
 
