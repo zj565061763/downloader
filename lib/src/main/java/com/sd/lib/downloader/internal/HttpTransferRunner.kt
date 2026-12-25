@@ -46,7 +46,6 @@ internal class HttpTransferRunner(
   }
 
   private suspend fun executeTransfer(params: Params) {
-    parseHttpUrl(params.url)
     val tempFile = params.workspace.tempFile
     val etagFile = params.workspace.etagFile
     val existingBytes = if (params.preferBreakpoint && tempFile.isFile) tempFile.length() else 0L
@@ -154,13 +153,16 @@ private suspend fun writePartialBody(
   expectedEtag: String,
 ): Boolean {
   val partLength = resolvePartialPartLength(response, existingBytes, expectedEtag) ?: return false
+  if (!params.workspace.tempFile.isFile) {
+    return false
+  }
   val totalLength = existingBytes + partLength
-  response.body.use { input ->
-    runFileIo { RandomAccessFile(params.workspace.tempFile, "rw") }.use { output ->
-      if (runFileIo { output.length() } != existingBytes) {
-        return false
-      }
-      runFileIo { output.seek(existingBytes) }
+  runFileIo { RandomAccessFile(params.workspace.tempFile, "rw") }.use { output ->
+    if (runFileIo { output.length() } != existingBytes) {
+      return false
+    }
+    runFileIo { output.seek(existingBytes) }
+    response.body.use { input ->
       val copied = input.copyStreamTo(
         writeChunk = { buffer, count ->
           runFileIo { output.write(buffer, 0, count) }
@@ -168,8 +170,8 @@ private suspend fun writePartialBody(
         onCopied = { partCopied -> params.onProgress(totalLength, existingBytes + partCopied) },
       )
       verifyExpectedLength(expectedBytes = partLength, copiedBytes = copied)
-      runCatching { output.fd.sync() }
     }
+    runCatching { output.fd.sync() }
   }
   return true
 }

@@ -8,8 +8,6 @@ import com.sd.lib.downloader.exception.DownloadExceptionEmptyFile
 import com.sd.lib.downloader.exception.DownloadExceptionRenameFile
 import com.sd.lib.downloader.exception.DownloadExceptionTempFileNotFound
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.io.File
@@ -86,9 +84,8 @@ internal class DownloadTaskRunner(
       }
 
       // 4. 在目录锁内抢占终态提交权并将非空临时文件原子重命名为目标文件
-      val coroutineContext = currentCoroutineContext()
       store.withLock {
-        if (!coroutineContext.isActive || !tryClaimCommit()) {
+        if (!tryClaimCommit()) {
           cleanupTempIfNotResumable(request, workspace)
           throw CancellationException("Task cancelled before file commit")
         }

@@ -146,9 +146,9 @@ private fun isSensitiveRedirectHeader(name: String): Boolean {
 /** 异步断开连接，避免在主线程或取消调用方线程上执行阻塞的网络关闭操作 */
 private fun disconnectAsync(connection: HttpURLConnection?) {
   if (connection == null) return
-  Dispatchers.IO.dispatch(EmptyCoroutineContext, Runnable {
+  Dispatchers.IO.dispatch(EmptyCoroutineContext) {
     runCatching { connection.disconnect() }
-  })
+  }
 }
 
 private fun isSameOrigin(first: URL, second: URL): Boolean {

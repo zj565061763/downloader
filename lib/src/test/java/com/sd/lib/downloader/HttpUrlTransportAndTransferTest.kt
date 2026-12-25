@@ -37,6 +37,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.seconds
 
 class HttpUrlTransportAndTransferTest {
@@ -186,6 +187,7 @@ class HttpUrlTransportAndTransferTest {
       val fullPayload = "ABCDEFGHIJ".toByteArray()
       val etag = "\"v1\""
       val observedRanges = ArrayList<String?>()
+      val tempRecreatedBeforeFallback = AtomicBoolean(false)
       val ws = newWorkspace("evicted-during-range").apply {
         tempFile.writeBytes(fullPayload.copyOfRange(0, 6))
         etagFile.writeText(etag)
@@ -209,6 +211,7 @@ class HttpUrlTransportAndTransferTest {
             body = slice,
           )
         } else {
+          tempRecreatedBeforeFallback.set(ws.tempFile.exists())
           writeHttpResponse(
             out = out,
             status = "200 OK",
@@ -223,6 +226,7 @@ class HttpUrlTransportAndTransferTest {
 
       _runner.transfer(newParams("/evicted.bin", ws, true))
       assertEquals(listOf<String?>("bytes=6-", null), observedRanges)
+      assertFalse(tempRecreatedBeforeFallback.get())
       assertArrayEquals(fullPayload, ws.tempFile.readBytes())
       assertEquals(etag, ws.etagFile.readText())
     }
