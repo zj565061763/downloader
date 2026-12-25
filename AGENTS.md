@@ -64,6 +64,7 @@
 - **不默认注入 `Cache-Control: no-cache` 或设置 `useCaches = false`**：`DownloadRequest.overwrite` 仅控制下载器本地目标文件的复用与覆盖，而显式注入 `Cache-Control: no-cache` 或设置 `HttpURLConnection.useCaches = false`（底层同样自动发送 `Cache-Control: no-cache` 请求头）会穿透 CDN 与代理缓存策略，调用方若挂载了全局 `HttpResponseCache` 且需强制刷新可通过 `DownloadRequest.headers` 按需传入 `Cache-Control`。
 - **本地文件流 `.use` 关闭不拆解包裹 `runFileIo`**：`FileOutputStream` 与 `RandomAccessFile` 无用户态缓冲，写入与刷盘错误已由 `runFileIo` 同步捕获，保持标准 `.use` 简洁关闭，不为本地 `close(fd)` 单独抛 `IOException` 的假想场景拆解手写 `try/finally`（亦避免外层包裹 `runFileIo` 误捕网络流读取异常）。
 - **未消费响应体直接 `disconnect` 不额外关闭流**：`HttpUrlTransport` 在跟随重定向、非 `2xx` 失败或放弃 `206` 续传时统一通过 `disconnectAsync` 异步关闭底层连接（AOSP `HttpURLConnection` 固定为 HTTP/1.1 且已强制 `Accept-Encoding: identity`，`disconnect()` 直接关闭 Socket 且不产生 `GzipSource`），不为极罕见的全局 `HttpResponseCache` 缓存命中边缘场景额外打开并关闭 `inputStream`/`errorStream`，避免未就绪连接反向触发阻塞请求以及放弃 `206` 大流时触发底层 `Util.discard` 同步抽干阻塞。
+- **`writeFullBody` 直接截断覆写不延迟到首块字节读取后**：携带 `Range` + `If-Range` 请求却进入 `200` 全量下载说明远端文件已变更或服务端不支持 `Range`（旧断点在协议上本已失效，而建连失败、响应头异常或 `206` 首字节读取超时均不会进入 `writeFullBody`），`writeFullBody` 在打开输出流时直接截断旧临时文件并同步更新 `.etag.temp` 以杜绝跨版本字节拼接，不为“收到无 `Content-Length` 的 `200` 头后恰在首字节前失败且假定旧断点仍可续传”的构造场景拆解首块预读逻辑。
 
 ## 测试覆盖对照
 
