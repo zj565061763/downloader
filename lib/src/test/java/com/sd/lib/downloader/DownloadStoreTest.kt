@@ -275,10 +275,15 @@ class DownloadStoreTest {
     assertEquals("healed-mp4", store.existingNamedFile("video.mp4")?.readText())
     assertEquals(listOf("video.mp4"), store.listDownloadFiles().map { it.name })
 
-    // 4. deleteDownloadFiles 仍可清理目录中包括 0 字节残留文件在内的所有非临时文件
+    // 4. deleteDownloadFilesExcept 不豁免 0 字节的同名默认目标文件，deleteDownloadFiles 亦清理所有非临时残留文件
+    val emptyDefaultUrl = "https://example.com/stale-default.apk"
+    val staleEmptyDefaultTarget = dir.resolve(urlToTargetFileName(emptyDefaultUrl)).apply { createNewFile() }
+    assertTrue(staleEmptyDefaultTarget.exists())
     assertTrue(orphanEmptyFile.exists())
-    val deletedCount = store.deleteDownloadFiles { true }
-    assertEquals(2, deletedCount)
+
+    val deletedExceptCount = store.deleteDownloadFilesExcept(emptyDefaultUrl)
+    assertEquals(3, deletedExceptCount)
+    assertFalse(staleEmptyDefaultTarget.exists())
     assertFalse(staleEmptyTarget.exists())
     assertFalse(orphanEmptyFile.exists())
   }

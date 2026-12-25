@@ -183,7 +183,9 @@ internal class DownloadStore(
   /** 删除除 [url] 默认命名文件外的所有已完成非临时文件，返回删除个数 */
   fun deleteDownloadFilesExcept(url: String): Int {
     val exceptName = url.takeIf { it.isNotBlank() }?.let(::urlToTargetFileName)
-    return deleteDownloadFiles { file -> file.name != exceptName }
+    return deleteDownloadFiles { file ->
+      file.name != exceptName || !file.isNonEmptyFile()
+    }
   }
 
   /** 在当前目录锁保护下执行自定义批量操作 */

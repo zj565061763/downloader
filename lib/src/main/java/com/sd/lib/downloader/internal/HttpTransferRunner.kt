@@ -252,6 +252,13 @@ private fun saveStrongEtagIfNeeded(
   }
 }
 
+/** 判断工作区是否具备可续传的非空临时文件与有效强 ETag */
+internal fun hasResumableBreakpoint(workspace: DownloadStore.Workspace): Boolean {
+  return workspace.tempFile.isFile &&
+    workspace.tempFile.length() > 0L &&
+    readStrongEtag(workspace.etagFile) != null
+}
+
 private fun readStrongEtag(etagFile: File): String? {
   if (!etagFile.isFile) return null
   return parseStrongEtag(runCatching { etagFile.readText() }.getOrNull())

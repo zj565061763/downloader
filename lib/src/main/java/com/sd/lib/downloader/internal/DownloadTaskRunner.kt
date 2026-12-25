@@ -129,7 +129,7 @@ internal class DownloadTaskRunner(
     request: DownloadRequest,
     workspace: DownloadStore.Workspace,
   ) {
-    if (!request.preferBreakpoint || !workspace.tempFile.isFile || workspace.tempFile.length() <= 0L) {
+    if (!request.preferBreakpoint || !hasResumableBreakpoint(workspace)) {
       store.cleanupWorkspaceTemp(workspace)
     }
   }

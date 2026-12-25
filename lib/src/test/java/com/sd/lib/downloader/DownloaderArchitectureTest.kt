@@ -44,6 +44,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class DownloaderArchitectureTest {
   @get:Rule
@@ -1026,6 +1027,78 @@ class DownloaderArchitectureTest {
         assertEquals(2, transportCalls.get())
         assertEquals("valid-video-bytes", healedFile.readText())
         assertEquals(healedFile, downloader.downloadDir { getFileByName("segment_1.mp4") })
+      }
+    }
+  }
+
+  @Test
+  fun `preferBreakpoint cleans up partial temp file on failure or cancel when response lacks strong ETag`() {
+    runBlocking {
+      val root = tempFolder.newFolder("root")
+      val currentHeaders = AtomicReference<Map<String, String>>(emptyMap())
+      val cancelAfterFirstChunk = AtomicBoolean(false)
+      val cancelUrl = "https://example.com/unresumable-cancel.bin"
+      lateinit var downloader: Downloader
+
+      withTestRuntime({
+        setDirectory { root }
+        setTransport { _, block ->
+          val partialBytes = "partial-without-strong-etag".toByteArray()
+          val stream = object : InputStream() {
+            private var _pos = 0
+            override fun read(): Int {
+              if (_pos < partialBytes.size) {
+                return partialBytes[_pos++].toInt() and 0xff
+              }
+              if (cancelAfterFirstChunk.get()) {
+                downloader.cancel(cancelUrl)
+                Thread.sleep(50L)
+                return -1
+              }
+              throw IOException("Stream interrupted")
+            }
+          }
+          block(
+            FakeHttpResponse(
+              200,
+              currentHeaders.get() + ("Content-Length" to (partialBytes.size * 2).toString()),
+              stream,
+            )
+          )
+        }
+      }) { runtime ->
+        downloader = runtime.dirname("no-strong-etag")
+        val headerCases = listOf(
+          mapOf("Last-Modified" to "Wed, 21 Oct 2015 07:28:00 GMT"),
+          mapOf("ETag" to "W/\"weak-v1\""),
+        )
+
+        for ((index, headers) in headerCases.withIndex()) {
+          currentHeaders.set(headers)
+          val result = downloader.await(
+            DownloadRequest(
+              url = "https://example.com/unresumable-$index.bin",
+              preferBreakpoint = true,
+            )
+          )
+          assertTrue(result.exceptionOrNull() is DownloadExceptionHttp)
+          assertTrue(root.resolve("no-strong-etag").list().isNullOrEmpty())
+        }
+
+        cancelAfterFirstChunk.set(true)
+        val cancelledResult = downloader.await(
+          DownloadRequest(
+            url = cancelUrl,
+            preferBreakpoint = true,
+          )
+        )
+        assertTrue(cancelledResult.exceptionOrNull() is DownloadExceptionCancellation)
+        withTimeout(2_000L) {
+          while (!root.resolve("no-strong-etag").list().isNullOrEmpty()) {
+            delay(10L)
+          }
+        }
+        assertTrue(root.resolve("no-strong-etag").list().isNullOrEmpty())
       }
     }
   }
