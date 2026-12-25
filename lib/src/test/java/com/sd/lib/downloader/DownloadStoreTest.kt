@@ -232,6 +232,56 @@ class DownloadStoreTest {
     assertTrue(activeWs.etagFile.exists())
     assertTrue(nestedDir.isDirectory)
   }
+
+  @Test
+  fun `zero-byte files are ignored on lookup, rejected by commit and takeFile, overwritten on heal, and cleaned by deleteDownloadFiles`() {
+    val externalDir = tempFolder.newFolder("external-empty")
+    val dir = tempFolder.newFolder("non-empty-contract")
+    val store = DownloadStore { dir }
+    val url = "https://example.com/video.mp4"
+    val ws = checkNotNull(
+      store.prepareUrlWorkspace(
+        url = url,
+        targetFileName = "video.mp4",
+      )
+    )
+
+    // 1. 0 字节临时文件禁止提交落盘
+    ws.tempFile.createNewFile()
+    assertFalse(store.commitWorkspace(ws, false))
+    assertFalse(store.commitWorkspace(ws, true))
+    assertNull(store.existingNamedFile("video.mp4"))
+    ws.tempFile.delete()
+
+    // 2. 0 字节外部源文件禁止通过 takeFile 或 copyAndReplaceAtomically 接管
+    val emptyExternal = externalDir.resolve("empty.mp4").apply { createNewFile() }
+    assertNull(store.takeFile(emptyExternal, "video.mp4"))
+    assertNull(
+      copyAndReplaceAtomically(
+        source = emptyExternal,
+        destination = dir.resolve("video.mp4"),
+      )
+    )
+    assertTrue(emptyExternal.exists())
+
+    // 3. 目录中意外残留的 0 字节目标文件在精确查询与列表枚举中均被忽略，但在 overwrite = false 提交时可被有效文件覆盖自愈
+    val staleEmptyTarget = dir.resolve("video.mp4").apply { createNewFile() }
+    val orphanEmptyFile = dir.resolve("orphan.mp4").apply { createNewFile() }
+    assertNull(store.existingNamedFile("video.mp4"))
+    assertTrue(store.listDownloadFiles().isEmpty())
+
+    ws.tempFile.writeText("healed-mp4")
+    assertTrue(store.commitWorkspace(ws, false))
+    assertEquals("healed-mp4", store.existingNamedFile("video.mp4")?.readText())
+    assertEquals(listOf("video.mp4"), store.listDownloadFiles().map { it.name })
+
+    // 4. deleteDownloadFiles 仍可清理目录中包括 0 字节残留文件在内的所有非临时文件
+    assertTrue(orphanEmptyFile.exists())
+    val deletedCount = store.deleteDownloadFiles { true }
+    assertEquals(2, deletedCount)
+    assertFalse(staleEmptyTarget.exists())
+    assertFalse(orphanEmptyFile.exists())
+  }
 }
 
 private fun DownloadStore.prepareUrlWorkspace(

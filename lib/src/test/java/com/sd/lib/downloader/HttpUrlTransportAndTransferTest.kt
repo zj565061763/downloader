@@ -2,6 +2,7 @@ package com.sd.lib.downloader
 
 import android.content.ContextWrapper
 import com.sd.lib.downloader.exception.DownloadException
+import com.sd.lib.downloader.exception.DownloadExceptionEmptyFile
 import com.sd.lib.downloader.exception.DownloadExceptionHttp
 import com.sd.lib.downloader.exception.DownloadExceptionHttpResponseCode
 import com.sd.lib.downloader.internal.DownloadStore
@@ -648,6 +649,44 @@ class HttpUrlTransportAndTransferTest {
       customRunner.transfer(newParams("/app.apk", ws, true))
       assertEquals("NEW_VERSION_2_FULL", ws.tempFile.readText())
       assertEquals("\"v2\"", ws.etagFile.readText())
+    }
+  }
+
+  @Test
+  fun `200 response with zero bytes throws DownloadExceptionEmptyFile and Content-Length zero preserves existing breakpoint`() {
+    runBlocking {
+      _server.handle { request, out ->
+        if (request.path == "/empty-with-length") {
+          writeHttpResponse(
+            out = out,
+            status = "200 OK",
+            headers = mapOf("ETag" to "\"empty\"", "Content-Length" to "0"),
+          )
+        } else {
+          out.write("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+        }
+      }
+
+      // 1. 响应头声明 Content-Length: 0 时在截断临时文件前直接失败，保留已有的断点进度与强 ETag
+      val bpWorkspace = newWorkspace("empty-with-length").apply {
+        tempFile.writeText("PARTIAL_PROGRESS")
+        etagFile.writeText("\"v1\"")
+      }
+      try {
+        _runner.transfer(newParams("/empty-with-length", bpWorkspace, true))
+        fail("Expected DownloadExceptionEmptyFile for /empty-with-length")
+      } catch (_: DownloadExceptionEmptyFile) {
+      }
+      assertEquals("PARTIAL_PROGRESS", bpWorkspace.tempFile.readText())
+      assertEquals("\"v1\"", bpWorkspace.etagFile.readText())
+
+      // 2. 无 Content-Length 头的空响应流同样抛出 DownloadExceptionEmptyFile
+      val chunkedEmptyWorkspace = newWorkspace("empty-without-length")
+      try {
+        _runner.transfer(newParams("/empty-without-length", chunkedEmptyWorkspace))
+        fail("Expected DownloadExceptionEmptyFile for /empty-without-length")
+      } catch (_: DownloadExceptionEmptyFile) {
+      }
     }
   }
 

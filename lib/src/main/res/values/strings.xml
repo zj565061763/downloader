@@ -2,6 +2,7 @@
     <string name="lib_downloader_exception_empty_url">下载地址为空</string>
     <string name="lib_downloader_exception_illegal_url">下载地址非法</string>
     <string name="lib_downloader_exception_illegal_file_name">文件名非法</string>
+    <string name="lib_downloader_exception_empty_file">下载文件为空</string>
     <string name="lib_downloader_exception_directory">创建下载目录失败</string>
     <string name="lib_downloader_exception_temp_file_not_found">未找到临时文件</string>
     <string name="lib_downloader_exception_rename_file">重命名文件失败</string>

@@ -44,7 +44,7 @@ interface Downloader {
   /** 获取指定 [url] 进行中的下载状态，无任务时返回 null */
   fun getDownloadInfo(url: String): ActiveDownloadInfo?
 
-  /** 获取指定 [url] 按默认命名规则已下载完成的文件，不存在时返回 null；若下载时指定了自定义 [DownloadRequest.fileName]，请通过 [downloadDir] 的 [DownloadDirScope.getFileByName] 查询 */
+  /** 获取指定 [url] 按默认命名规则已下载完成的非空文件，不存在时返回 null；若下载时指定了自定义 [DownloadRequest.fileName]，请通过 [downloadDir] 的 [DownloadDirScope.getFileByName] 查询 */
   fun getDownloadFile(url: String): File?
 
   /** 在当前线程同步访问当前子目录的文件管理作用域 */

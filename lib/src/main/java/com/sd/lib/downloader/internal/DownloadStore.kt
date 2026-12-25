@@ -32,29 +32,29 @@ internal class DownloadStore(
     }
   }
 
-  /** 查询 [url] 按默认规则命名且已下载完成的目标文件，不存在时返回 null */
+  /** 查询 [url] 按默认规则命名且已下载完成的非空目标文件，不存在时返回 null */
   fun existingTargetFile(url: String): File? {
     if (url.isBlank()) return null
     return existingNamedFile(urlToTargetFileName(url))
   }
 
-  /** 根据文件名查询当前目录下已存在的非临时文件，不存在或名称非法时返回 null */
+  /** 根据文件名查询当前目录下已存在的非空非临时文件，不存在或名称非法时返回 null */
   fun existingNamedFile(name: String): File? {
     if (!isValidDownloadFileName(name)) return null
     synchronized(_lock) {
       val dir = resolveExistingDirectoryLocked() ?: return null
-      return dir.resolve(name).takeIf { it.isFile }
+      return dir.resolve(name).takeIf { it.isNonEmptyFile() }
     }
   }
 
-  /** 返回当前目录下所有已完成的非临时文件列表，目录不存在时返回空列表 */
+  /** 返回当前目录下所有已完成的非空非临时文件列表，目录不存在时返回空列表 */
   fun listDownloadFiles(): List<File> {
     synchronized(_lock) {
       val dir = resolveExistingDirectoryLocked() ?: return emptyList()
       val files = dir.listFiles() ?: return emptyList()
       val result = ArrayList<File>(files.size)
       for (file in files) {
-        if (file.isFile && !isTempFileName(file.name)) {
+        if (file.isNonEmptyFile() && !isTempFileName(file.name)) {
           result.add(file)
         }
       }
@@ -62,14 +62,14 @@ internal class DownloadStore(
     }
   }
 
-  /** 将下载完成的临时文件原子提交为目标文件，未开启 [overwrite] 且目标文件已存在时直接复用已有文件并清理临时文件 */
+  /** 将下载完成的非空临时文件原子提交为目标文件，未开启 [overwrite] 且有效非空目标文件已存在时直接复用已有文件并清理临时文件 */
   fun commitWorkspace(
     workspace: Workspace,
     overwrite: Boolean,
   ): Boolean {
     synchronized(_lock) {
-      if (!workspace.tempFile.isFile) return false
-      if (!overwrite && workspace.targetFile.isFile) {
+      if (!workspace.tempFile.isNonEmptyFile()) return false
+      if (!overwrite && workspace.targetFile.isNonEmptyFile()) {
         workspace.tempFile.delete()
         workspace.etagFile.delete()
         return true
@@ -99,13 +99,13 @@ internal class DownloadStore(
     }
   }
 
-  /** 将外部或已下载的 [source] 移动到当前目录并重命名为 [targetName]（为空时保留原名） */
+  /** 将外部或已下载的非空 [source] 移动到当前目录并重命名为 [targetName]（为空时保留原名） */
   fun takeFile(source: File, targetName: String): File? {
     val finalName = targetName.ifEmpty { source.name }
     if (!isValidDownloadFileName(finalName)) return null
 
     synchronized(_lock) {
-      if (!source.isFile || isTempFileName(source.name)) return null
+      if (!source.isNonEmptyFile() || isTempFileName(source.name)) return null
       val dir = ensureDirectoryLocked() ?: return null
       val destination = dir.resolve(finalName)
       if (isSameFile(source, destination)) {
@@ -210,7 +210,7 @@ internal fun copyAndReplaceAtomically(
   source: File,
   destination: File,
 ): File? {
-  if (!source.isFile || destination.isDirectory) return null
+  if (!source.isNonEmptyFile() || destination.isDirectory) return null
   val parentDir = destination.parentFile ?: return null
   val tempFile = try {
     File.createTempFile("take_", ".$EXT_TEMP", parentDir)
@@ -239,13 +239,17 @@ internal fun copyAndReplaceAtomically(
   }
 }
 
-/** 通过同目录 rename 原子替换目标文件，目标为目录时直接拒绝以避免破坏已有目录 */
+/** 通过同目录 rename 原子替换目标文件，源文件非有效非空文件或目标为目录时直接拒绝 */
 private fun replaceFile(
   source: File,
   target: File,
 ): Boolean {
-  if (!source.isFile || target.isDirectory) return false
+  if (!source.isNonEmptyFile() || target.isDirectory) return false
   return source.renameTo(target)
+}
+
+private fun File.isNonEmptyFile(): Boolean {
+  return isFile && length() > 0L
 }
 
 private fun isSameFile(first: File, second: File): Boolean {

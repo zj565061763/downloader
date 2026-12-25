@@ -69,6 +69,13 @@ class DownloadExceptionIllegalFileName internal constructor(
   }
 }
 
+/** 下载得到的文件为空（0 字节） */
+class DownloadExceptionEmptyFile internal constructor() : DownloadException("Downloaded file is empty") {
+  override fun formatMessage(context: Context): String {
+    return context.getString(R.string.lib_downloader_exception_empty_file)
+  }
+}
+
 /** 创建或访问下载目录失败 */
 class DownloadExceptionDirectory internal constructor() : DownloadException() {
   override fun formatMessage(context: Context): String {

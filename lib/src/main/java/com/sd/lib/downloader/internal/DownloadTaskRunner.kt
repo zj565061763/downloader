@@ -4,6 +4,7 @@ import com.sd.lib.downloader.DownloadInfo
 import com.sd.lib.downloader.DownloadRequest
 import com.sd.lib.downloader.exception.DownloadException
 import com.sd.lib.downloader.exception.DownloadExceptionDirectory
+import com.sd.lib.downloader.exception.DownloadExceptionEmptyFile
 import com.sd.lib.downloader.exception.DownloadExceptionRenameFile
 import com.sd.lib.downloader.exception.DownloadExceptionTempFileNotFound
 import kotlinx.coroutines.CancellationException
@@ -75,28 +76,32 @@ internal class DownloadTaskRunner(
         },
       )
 
-      // 3. 执行 HTTP 断点或全量传输到临时文件，失败且未启用断点时自动清理残留文件
+      // 3. 执行 HTTP 断点或全量传输到临时文件，失败且无有效断点字节时自动清理残留文件
       try {
         transferRunner.transfer(transferParams)
       } catch (e: Throwable) {
-        cleanupTempIfNotBreakpoint(request, workspace)
+        cleanupTempIfNotResumable(request, workspace)
         if (e is CancellationException) throw e
         throw DownloadException.wrap(e)
       }
 
-      // 4. 在目录锁内抢占终态提交权并将临时文件原子重命名为目标文件
+      // 4. 在目录锁内抢占终态提交权并将非空临时文件原子重命名为目标文件
       val coroutineContext = currentCoroutineContext()
       store.withLock {
         if (!coroutineContext.isActive || !tryClaimCommit()) {
-          cleanupTempIfNotBreakpoint(request, workspace)
+          cleanupTempIfNotResumable(request, workspace)
           throw CancellationException("Task cancelled before file commit")
         }
         if (!workspace.tempFile.isFile) {
-          cleanupTempIfNotBreakpoint(request, workspace)
+          store.cleanupWorkspaceTemp(workspace)
           throw DownloadExceptionTempFileNotFound()
         }
+        if (workspace.tempFile.length() <= 0L) {
+          store.cleanupWorkspaceTemp(workspace)
+          throw DownloadExceptionEmptyFile()
+        }
         if (!store.commitWorkspace(workspace, request.overwrite)) {
-          cleanupTempIfNotBreakpoint(request, workspace)
+          cleanupTempIfNotResumable(request, workspace)
           throw DownloadExceptionRenameFile()
         }
       }
@@ -123,11 +128,11 @@ internal class DownloadTaskRunner(
     }
   }
 
-  private fun cleanupTempIfNotBreakpoint(
+  private fun cleanupTempIfNotResumable(
     request: DownloadRequest,
     workspace: DownloadStore.Workspace,
   ) {
-    if (!request.preferBreakpoint) {
+    if (!request.preferBreakpoint || !workspace.tempFile.isFile || workspace.tempFile.length() <= 0L) {
       store.cleanupWorkspaceTemp(workspace)
     }
   }

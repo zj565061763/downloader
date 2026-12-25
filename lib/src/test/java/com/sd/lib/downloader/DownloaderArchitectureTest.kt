@@ -3,6 +3,7 @@ package com.sd.lib.downloader
 import android.content.ContextWrapper
 import com.sd.lib.downloader.exception.DownloadException
 import com.sd.lib.downloader.exception.DownloadExceptionCancellation
+import com.sd.lib.downloader.exception.DownloadExceptionEmptyFile
 import com.sd.lib.downloader.exception.DownloadExceptionHttp
 import com.sd.lib.downloader.exception.DownloadExceptionIllegalFileName
 import com.sd.lib.downloader.exception.DownloadExceptionIllegalUrl
@@ -961,6 +962,70 @@ class DownloaderArchitectureTest {
 
         assertEquals(0, transportCalled.get())
         assertEquals(0, dirCalled.get())
+      }
+    }
+  }
+
+  @Test
+  fun `empty response fails with DownloadExceptionEmptyFile without leaving temp files and stale zero-byte target heals on default download`() {
+    runBlocking {
+      val transportCalls = AtomicInteger(0)
+      val shouldReturnEmpty = AtomicBoolean(true)
+      val root = tempFolder.newFolder("root")
+
+      withTestRuntime({
+        setDirectory { root }
+        setTransport { _, block ->
+          transportCalls.incrementAndGet()
+          if (shouldReturnEmpty.get()) {
+            block(
+              FakeHttpResponse(
+                200,
+                ByteArray(0),
+                mapOf("ETag" to "\"empty-v1\"", "Content-Length" to "0"),
+              )
+            )
+          } else {
+            block(FakeHttpResponse(200, "valid-video-bytes".toByteArray()))
+          }
+        }
+      }) { runtime ->
+        val downloader = runtime.dirname("empty-guard")
+        val url = "https://example.com/segment_1.mp4"
+
+        // 1. 服务端返回 0 字节（即使开启 preferBreakpoint = true）时报错并清理无用的 0 字节临时文件与伴随文件
+        val emptyFailure = downloader.await(
+          DownloadRequest(
+            url = url,
+            fileName = "segment_1.mp4",
+            preferBreakpoint = true,
+          )
+        ).exceptionOrNull()
+        assertTrue(
+          "Expected DownloadExceptionEmptyFile, got $emptyFailure",
+          emptyFailure is DownloadExceptionEmptyFile,
+        )
+        assertNull(downloader.downloadDir { getFileByName("segment_1.mp4") })
+        assertTrue(root.resolve("empty-guard").list().isNullOrEmpty())
+
+        // 2. 目录中预先残留 0 字节同名目标文件时，默认 overwrite = false 不会误命中空文件，而是重新下载覆盖自愈
+        val staleZeroTarget = root.resolve("empty-guard").apply { mkdirs() }.resolve("segment_1.mp4").apply {
+          createNewFile()
+        }
+        assertTrue(staleZeroTarget.isFile && staleZeroTarget.length() == 0L)
+        assertNull(downloader.downloadDir { getFileByName("segment_1.mp4") })
+        assertTrue(downloader.downloadDir { getDownloadFiles() }.isEmpty())
+
+        shouldReturnEmpty.set(false)
+        val healedFile = downloader.await(
+          DownloadRequest(
+            url = url,
+            fileName = "segment_1.mp4",
+          )
+        ).getOrThrow()
+        assertEquals(2, transportCalls.get())
+        assertEquals("valid-video-bytes", healedFile.readText())
+        assertEquals(healedFile, downloader.downloadDir { getFileByName("segment_1.mp4") })
       }
     }
   }

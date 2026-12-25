@@ -1,6 +1,7 @@
 package com.sd.lib.downloader.internal
 
 import com.sd.lib.downloader.exception.DownloadException
+import com.sd.lib.downloader.exception.DownloadExceptionEmptyFile
 import com.sd.lib.downloader.exception.DownloadExceptionHttp
 import com.sd.lib.downloader.exception.DownloadExceptionHttpResponseCode
 import com.sd.lib.downloader.transport.HttpTransport
@@ -117,13 +118,16 @@ private fun buildTransportRequest(
   )
 }
 
-/** 从头覆写完整响应流并校验字节数与 Content-Length 一致 */
+/** 从头覆写完整响应流并校验字节数与 Content-Length 一致且非空 */
 private suspend fun writeFullBody(
   params: HttpTransferRunner.Params,
   response: HttpTransport.Response,
 ) {
   val contentLength = parseContentLength(response)
   response.body.use { input ->
+    if (contentLength == 0L) {
+      throw DownloadExceptionEmptyFile()
+    }
     runFileIo { FileOutputStream(params.workspace.tempFile, false) }.use { output ->
       saveStrongEtagIfNeeded(params, response)
       val copied = input.copyStreamTo(
@@ -133,6 +137,9 @@ private suspend fun writeFullBody(
         onCopied = { totalCopied -> params.onProgress(contentLength, totalCopied) },
       )
       verifyExpectedLength(expectedBytes = contentLength, copiedBytes = copied)
+      if (copied <= 0L) {
+        throw DownloadExceptionEmptyFile()
+      }
       runFileIo { output.flush() }
       runCatching { output.fd.sync() }
     }
