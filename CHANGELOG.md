@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.0.1
+
+### ✨ Improvements
+
+- 新增 `DownloadExceptionEmptyFile`，服务端返回 0 字节空响应时按下载失败处理，不再保存为空文件
+- `getDownloadFile`、`getFileByName`、`getDownloadFiles` 忽略 0 字节文件，目标路径存在 0 字节残留文件时 `overwrite = false` 也会重新下载覆盖
+- `takeFile` 拒绝接管 0 字节空文件并返回 `null`
+- `deleteDownloadFiles` 与 `deleteDownloadFilesExcept` 支持清理目录中的 0 字节残留文件
+
+### 🐛 Bug Fixes
+
+- 开启 `preferBreakpoint = true` 但服务端未返回强 `ETag` 时，下载失败或取消后自动清理无法续传的临时文件
+
 ## 2.0.0
 
 ### ⚠️ Breaking Changes
